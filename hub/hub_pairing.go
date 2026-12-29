@@ -615,6 +615,10 @@ func (h *Hub) OnPairingSuccess(remoteShipID, remoteFingerprint string) {
 	// SHIP connection completes.
 	if conn := h.connectionForService(service); conn == nil {
 		h.addCuReplacementTracker.StartTimer(remoteShipID, h.handleAddCuReplacementTimeout)
+	} else {
+		// The device connected before its request was accepted and waits for
+		// trust, which it has now (as in RegisterRemoteService).
+		conn.ApprovePendingHandshake()
 	}
 
 	// we have to initiate checking the mds records again, to trigger a connection

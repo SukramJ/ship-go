@@ -2954,6 +2954,8 @@ func (suite *EnablePairingListenerTestSuite) TestOnPairingSuccess_ExistingConnec
 	mockConn := mocks.NewShipConnectionInterface(suite.T())
 	// Hub shutdown in teardown closes all registered connections
 	mockConn.EXPECT().CloseConnection(mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	// It waits for trust, which the accepted request gives
+	mockConn.EXPECT().ApprovePendingHandshake().Return().Once()
 	suite.sut.muxCon.Lock()
 	suite.sut.connections[service.SKI()] = mockConn
 	suite.sut.muxCon.Unlock()
