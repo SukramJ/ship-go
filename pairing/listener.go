@@ -34,6 +34,8 @@ type PairingListener struct {
 
 	// Thread safety
 	mux sync.RWMutex
+	// evalMux is held while a request is evaluated and taken before mux
+	evalMux sync.Mutex
 }
 
 // NewPairingListener creates a new pairing listener
@@ -295,6 +297,19 @@ func (l *PairingListener) handleMdnsDiscovery(txtRecord *api.ShipPairingTXT) boo
 	// Filter to only process announcements for our device
 	if txtRecord.ForId != l.localService.ShipID() {
 		return true // Continue searching
+	}
+
+	// One request at a time: records arrive from the mDNS provider and, after a
+	// start, from evaluateCurrentEntries. A request that waited here while
+	// another one was accepted must not be accepted as well.
+	l.evalMux.Lock()
+	defer l.evalMux.Unlock()
+
+	l.mux.RLock()
+	listening = l.listening
+	l.mux.RUnlock()
+	if !listening {
+		return false
 	}
 
 	return l.handlePairingRequest(txtRecord)

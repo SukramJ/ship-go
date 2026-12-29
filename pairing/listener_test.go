@@ -3,6 +3,7 @@ package pairing
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,6 +111,42 @@ func (suite *ListenerTestSuite) TestStartListening_InvalidSecret() {
 			assert.Equal(t, api.ErrInvalidSecret, err)
 		})
 	}
+}
+
+// Records arrive on two goroutines: the mDNS provider's and, after a start,
+// evaluateCurrentEntries'. Of two valid requests at the same time only one may
+// be accepted.
+func (suite *ListenerTestSuite) TestSimultaneousRequests_OneAccepted() {
+	suite.mockMdns.EXPECT().SearchPairingServices(mock.Anything).Return(nil).Once()
+	suite.Require().NoError(suite.sut.StartListening(context.Background(), suite.testSecret))
+
+	suite.mockCrypto.EXPECT().ValidateDigest(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	suite.mockHistory.EXPECT().HasSeenDigest(mock.Anything, mock.Anything).Return(false)
+	suite.mockHistory.EXPECT().RecordPairing(mock.Anything, mock.Anything).Return()
+	accepted := make(chan string, 2)
+	suite.mockHub.EXPECT().OnPairingSuccess(mock.Anything, mock.Anything).Run(func(id, _ string) {
+		accepted <- id
+		time.Sleep(50 * time.Millisecond) // the other request arrives meanwhile
+	}).Return()
+
+	var wg sync.WaitGroup
+	for _, id := range []string{"devZ-1", "devZ-2"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			suite.sut.handleMdnsDiscovery(&api.ShipPairingTXT{
+				TxtVers: "1", ParType: api.ParTypeFPSHA256,
+				ForId: suite.localService.ShipID(), ForPar: suite.localService.Fingerprint(),
+				TrustId: id, TrustPar: "2CC72E781F7A7D2A08D50196C50FEDF0F7BA583F43F76C8C0DDEC9EEF0D005B4",
+				TrustCurve: api.CurveSecp256r1, Type: api.CommandTypeAddCU,
+				TrustNonce: "BDCEE427FA7208DF3C1F2A749BA6F4D4", Alg: api.AlgorithmHMACSHA256,
+				Digest: "BCBB62B2176DA2CEE545784CEB1F2A55E049451B12A549C98E8CA213F001DA25",
+			})
+		}()
+	}
+	wg.Wait()
+	suite.Len(accepted, 1)
+	suite.False(suite.sut.GetListenerStatus().Active)
 }
 
 func (suite *ListenerTestSuite) TestStartListening_AlreadyActive() {
