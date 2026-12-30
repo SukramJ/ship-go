@@ -16,6 +16,7 @@ import (
 	"github.com/enbility/ship-go/cert"
 	"github.com/enbility/ship-go/logging"
 	"github.com/enbility/ship-go/ship"
+	"github.com/enbility/ship-go/util"
 	"github.com/gorilla/websocket"
 )
 
@@ -75,8 +76,8 @@ func (h *Hub) createWebSocketDialer(state *dialState, remoteService *api.Service
 			// (connectFoundService) is too late: the handshake has then already reached
 			// "101 Switching Protocols".
 			// The fingerprint matters as much as the SKI: after SHIP Pairing (parType=fpSha256)
-			// the SKI of the trusted entry is taken from the mDNS announcement (hub_mdns.go), so
-			// only the fingerprint authenticates the peer.
+			// the SKI of the trusted entry is not known yet, so only the fingerprint
+			// authenticates the peer.
 			// InsecureSkipVerify above is not a weakening - SHIP 12.1 certificates are
 			// self-signed, so there is no chain to validate and this hook is the trust decision.
 			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
@@ -216,13 +217,23 @@ func (h *Hub) createShipConnection(conn *websocket.Conn, remoteService *api.Serv
 //
 // returns error contains a reason for failing the connection or nil if no further tries should be processed
 func (h *Hub) connectFoundService(remoteService *api.ServiceDetails, host, port, path string) error {
+	return h.connectAnnouncedService(remoteService, "", host, port, path)
+}
+
+// connectAnnouncedService is connectFoundService for a service whose SKI may not be known yet.
+// announcedSKI, from its mDNS entry, then only identifies the connection attempt.
+func (h *Hub) connectAnnouncedService(remoteService *api.ServiceDetails, announcedSKI, host, port, path string) error {
 	// Atomically skip if this SKI is already connected or a concurrent outgoing
 	// dial is already in flight. registerConnection only marks the SKI connected
 	// after the websocket dial and SHIP handshake, so without an in-flight guard
 	// two concurrent outgoing dials to the same SKI can both pass this check,
 	// both establish, and then displace each other in the registry.
 	state := newDialState()
-	if ski := remoteService.SKI(); ski != "" {
+	ski := remoteService.SKI()
+	if ski == "" {
+		ski = util.NormalizeSKI(announcedSKI)
+	}
+	if ski != "" {
 		h.muxCon.Lock()
 		if _, connected := h.connections[ski]; connected || h.connectionsInitiating[ski] != nil {
 			h.muxCon.Unlock()
@@ -254,7 +265,7 @@ func (h *Hub) connectFoundService(remoteService *api.ServiceDetails, host, port,
 		// flight. Not a failure - no retry, no backoff - as long as that connection
 		// actually establishes itself.
 		if state.wasSuperseded() {
-			return h.supersededDialResult(remoteService.SKI())
+			return h.supersededDialResult(ski)
 		}
 		return err
 	}
@@ -329,7 +340,7 @@ func (h *Hub) shouldAttemptConnection(remoteService *api.ServiceDetails) bool {
 		return false
 	}
 
-	return h.IsRemoteServiceForSKIPaired(remoteService.SKI())
+	return service.Trusted()
 }
 
 // tryConnectionViaHost attempts connection using hostname
@@ -340,7 +351,7 @@ func (h *Hub) tryConnectionViaHost(remoteService *api.ServiceDetails, entry *api
 	}
 
 	logging.Log().Debugf("trying to connect to %s at %s", remoteService.SKI(), entry.Host)
-	if err := h.connectFoundService(remoteService, entry.Host, strconv.Itoa(entry.Port), entry.Path); err != nil {
+	if err := h.connectAnnouncedService(remoteService, entry.Ski, entry.Host, strconv.Itoa(entry.Port), entry.Path); err != nil {
 		logConnectionError(err, fmt.Sprintf("connection to %s at %s failed:", remoteService.SKI(), entry.Host))
 		return false
 	}
@@ -357,7 +368,7 @@ func (h *Hub) tryConnectionViaAddresses(remoteService *api.ServiceDetails, entry
 	for _, address := range entry.Addresses {
 		logging.Log().Debugf("trying to connect to %s at %s", remoteService.SKI(), address)
 		addressValue := address.String()
-		if err := h.connectFoundService(remoteService, addressValue, strconv.Itoa(entry.Port), entry.Path); err != nil {
+		if err := h.connectAnnouncedService(remoteService, entry.Ski, addressValue, strconv.Itoa(entry.Port), entry.Path); err != nil {
 			logConnectionError(err, fmt.Sprintf("connection to %s at %s failed:", remoteService.SKI(), addressValue))
 		} else {
 			return true

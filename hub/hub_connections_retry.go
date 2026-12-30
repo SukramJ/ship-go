@@ -15,7 +15,7 @@ func (h *Hub) coordinateConnectionInitations(ski string, entry *api.MdnsEntry) {
 	// connectionAttemptRunning set would block this SKI until the process restarts: the flag
 	// is only cleared by the delay timer's callback or by cancelling that timer, and on this
 	// path no timer is ever created.
-	service := h.ServiceForIdentifier(ski, "")
+	service := h.serviceForAnnouncement(ski, entry)
 	if service == nil {
 		return
 	}
@@ -53,12 +53,12 @@ func (h *Hub) prepareConnectionInitation(ski string, counter int, entry *api.Mdn
 
 	// connection attempt is not relevant if the device is no longer paired
 	// or it is not queued for pairing
-	service := h.ServiceForIdentifier(ski, "")
+	service := h.serviceForAnnouncement(ski, entry)
 	if service == nil {
 		return
 	}
 
-	if !h.IsRemoteServiceForSKIPaired(ski) {
+	if !service.Trusted() {
 		return
 	}
 
@@ -139,6 +139,10 @@ func (h *Hub) setConnectionAttemptRunning(ski string, active bool) {
 	h.muxConAttempt.Lock()
 	defer h.muxConAttempt.Unlock()
 
+	if !active {
+		delete(h.connectionAttemptRunning, ski)
+		return
+	}
 	h.connectionAttemptRunning[ski] = active
 }
 
