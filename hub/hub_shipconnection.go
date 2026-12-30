@@ -122,8 +122,13 @@ func (h *Hub) HandleShipHandshakeStateUpdate(ski string, state model.ShipState) 
 		return
 	}
 
-	// overwrite service Paired value
-	if state.State == model.SmeHelloStateOk {
+	// The hello phase succeeds for a service that is trusted, or that is accepted automatically
+	// and so becomes trusted here. Otherwise its trust was removed during the handshake.
+	if state.State == model.SmeHelloStateOk && !service.Trusted() {
+		if !h.IsAutoAcceptEnabled() {
+			h.closeUntrusted(ski)
+			return
+		}
 		service.SetTrusted(true)
 	}
 

@@ -186,8 +186,9 @@ func (h *Hub) establishWebSocketConnection(host, port, path string, state *dialS
 		return conn, nil
 	}
 
-	// an incoming connection took this attempt over, so do not open a second socket
-	if state != nil && state.wasSuperseded() {
+	// an incoming connection took this attempt over, or the service was removed, so do not open
+	// a second socket
+	if state != nil && (state.wasSuperseded() || state.wasCancelled()) {
 		return nil, err
 	}
 
@@ -229,6 +230,7 @@ func (h *Hub) connectAnnouncedService(remoteService *api.ServiceDetails, announc
 	// two concurrent outgoing dials to the same SKI can both pass this check,
 	// both establish, and then displace each other in the registry.
 	state := newDialState()
+	state.service = remoteService
 	ski := remoteService.SKI()
 	if ski == "" {
 		ski = util.NormalizeSKI(announcedSKI)
@@ -278,6 +280,12 @@ func (h *Hub) connectAnnouncedService(remoteService *api.ServiceDetails, announc
 		errorString := fmt.Sprintf("certificate validation failed for %s: %s", remoteService.SKI(), validationResult.Error)
 		h.safeClose(conn, "certificate validation failed")
 		return errors.New(errorString)
+	}
+
+	// The service may have been removed while we were dialling. Its entry must not come back.
+	if state.wasCancelled() || !h.isServiceTrusted(validationResult.RemoteSKI, validationResult.RemoteFingerprint) {
+		h.safeClose(conn, "service is not trusted")
+		return fmt.Errorf("connection to %s given up: the service is not trusted", validationResult.RemoteSKI)
 	}
 
 	// Update service identifiers if they were empty (e.g., from SKI-only registration)
@@ -370,6 +378,10 @@ func (h *Hub) tryConnectionViaAddresses(remoteService *api.ServiceDetails, entry
 		addressValue := address.String()
 		if err := h.connectAnnouncedService(remoteService, entry.Ski, addressValue, strconv.Itoa(entry.Port), entry.Path); err != nil {
 			logConnectionError(err, fmt.Sprintf("connection to %s at %s failed:", remoteService.SKI(), addressValue))
+			// the service may have been removed meanwhile
+			if !h.shouldAttemptConnection(remoteService) {
+				return false
+			}
 		} else {
 			return true
 		}
@@ -390,8 +402,8 @@ func (h *Hub) initateConnection(remoteService *api.ServiceDetails, entry *api.Md
 		return true
 	}
 
-	// Try connection via IP addresses
-	if h.tryConnectionViaAddresses(remoteService, entry) {
+	// Try connection via IP addresses, unless the service was removed meanwhile
+	if h.shouldAttemptConnection(remoteService) && h.tryConnectionViaAddresses(remoteService, entry) {
 		return true
 	}
 

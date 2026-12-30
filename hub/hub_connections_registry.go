@@ -190,6 +190,7 @@ func (h *Hub) startShipConnection(conn *websocket.Conn, service *api.ServiceDeta
 	shipConnection.Run()
 
 	h.registerConnection(shipConnection)
+	h.settleConnection(shipConnection, role == ship.ShipRoleClient)
 }
 
 // connectionForService finds an active connection for a given service using multiple identifiers.
