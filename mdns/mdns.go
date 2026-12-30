@@ -115,6 +115,9 @@ type MdnsManager struct {
 	// the registered callback, only connectionsHub is using this
 	report api.MdnsReportInterface
 
+	// state of the background report, guarded by muxReport
+	reportRunning, reportChanged, reportRequested bool
+
 	// callback for pairing service discoveries
 	pairingCallback func(*api.ShipPairingTXT) bool
 
@@ -914,6 +917,12 @@ func (m *MdnsManager) setPairingMdnsEntry(serviceName string, entry *api.ShipPai
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
+	// a request beyond the limit is still evaluated, but not kept for a later evaluation
+	if _, known := m.pairingEntries[serviceName]; !known && len(m.pairingEntries) >= maxMdnsEntries {
+		logging.Log().Debug("mdns: too many pairing requests, not keeping", serviceName)
+		return
+	}
+
 	m.pairingEntries[serviceName] = entry
 }
 
@@ -1152,7 +1161,7 @@ func (m *MdnsManager) processShipMdnsEntry(elements map[string]string, serviceNa
 		}
 		newAddresses = append(newAddresses, address)
 	}
-	addresses = newAddresses
+	addresses = newAddresses[:min(len(newAddresses), maxMdnsAddresses)]
 
 	var deviceType, model, brand, serial string
 
@@ -1257,6 +1266,7 @@ func (m *MdnsManager) processShipMdnsEntry(elements map[string]string, serviceNa
 		}
 
 		if updated {
+			entry.Addresses = newestAddresses(entry.Addresses)
 			m.setMdnsEntry(serviceName, entry)
 
 			logging.Log().Debug("mdns: update - ski:", ski, "name:", serviceName, "brand:", brand, "model:", model, "typ:", deviceType, "serial:", serial, "categories:", categoriesStr, "identifier:", identifier, "register:", register, "host:", host, "port:", port, "addresses:", addresses)
@@ -1279,30 +1289,27 @@ func (m *MdnsManager) processShipMdnsEntry(elements map[string]string, serviceNa
 			Port:       port,
 			Addresses:  addresses,
 		}
-		m.setMdnsEntry(serviceName, newEntry)
+		if !m.addMdnsEntry(serviceName, newEntry) {
+			logging.Log().Debug("mdns: too many services, ignoring", serviceName)
+			return
+		}
 
 		logging.Log().Debug("mdns: new - ski:", ski, "name:", serviceName, "brand:", brand, "model:", model, "typ:", deviceType, "serial:", serial, "categories:", categoriesStr, "identifier:", identifier, "register:", register, "host:", host, "port:", port, "addresses:", addresses)
 	}
 
-	reportIntf := m.reportInterface()
-	if reportIntf == nil || !updated {
+	if m.reportInterface() == nil || !updated {
 		return
 	}
 
-	// Report entries keyed by SKI for Hub compatibility
-	entries := m.copyMdnsEntries()
-	go reportIntf.ReportMdnsEntries(entries, true)
+	m.reportMdnsEntries(true)
 }
 
 func (m *MdnsManager) RequestMdnsEntries() {
-	reportIntf := m.reportInterface()
-	if reportIntf == nil {
+	if m.reportInterface() == nil {
 		return
 	}
 
-	// Report entries keyed by SKI for Hub compatibility
-	entries := m.copyMdnsEntries()
-	go reportIntf.ReportMdnsEntries(entries, false)
+	m.reportMdnsEntries(false)
 }
 
 // initializeProviderWithFallback attempts to initialize Avahi first, then falls back to Zeroconf

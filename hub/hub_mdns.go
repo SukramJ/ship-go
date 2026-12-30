@@ -116,6 +116,12 @@ func (h *Hub) serviceForAnnouncement(ski string, entry *api.MdnsEntry) *api.Serv
 	return service
 }
 
+// IsMdnsServiceTrusted returns if an announced service claims to be a trusted one. The mDNS
+// manager uses it to keep its entry in preference to others; it does not prove an identity.
+func (h *Hub) IsMdnsServiceTrusted(ski, shipID string) bool {
+	return h.isServiceTrusted(ski, "") || (shipID != "" && h.serviceForTrustedShipID(shipID) != nil)
+}
+
 // cleanupRemovedMdnsEntries cancels connection attempts for SKIs no longer visible in mDNS
 func (h *Hub) cleanupRemovedMdnsEntries(currentEntries map[string]*api.MdnsEntry) {
 	h.muxMdns.Lock()

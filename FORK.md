@@ -11,6 +11,10 @@ Branch `eebus2mqtt` = upstream tag `v0.7.0` plus:
 | --- | --- |
 | (this branch) | fix(mdns): copy-on-write when updating a known SHIP entry |
 | #1 | fix(pairing): connect a device that already waits, accept one of two simultaneous requests |
+| (this branch) | fix(hub): always connect trusted services, keep nothing about others |
+| (this branch) | fix(hub): take the SKI of a service from its certificate only |
+| (this branch) | fix(hub): removing a service ends every entry, dial and connection |
+| (this branch) | fix(mdns): limit what is kept about announced services |
 
 `processShipMdnsEntry` updated the `*api.MdnsEntry` held in `m.entries`
 without `m.mux`, while `copyMdnsEntries` (via `RequestMdnsEntries`, e.g.
@@ -23,6 +27,33 @@ A device that connects before its pairing request is accepted waits in the
 SHIP hello phase. `OnPairingSuccess` trusted it without approving that
 handshake, so it stayed there. And two requests evaluated on two goroutines
 could both be accepted; the evaluation is serialised now.
+
+Connections (`hub/hub_connections_limit.go`): `SetMaxConnections` (default
+10) no longer applies to trusted services. When all slots are used, another
+device takes the slot of the one that has waited longest for trust, from the
+address with the most waiting connections, so a new pairing request can
+always be shown. The entry of a service that is not trusted is dropped with
+its connection, and a delayed pairing state is not delivered after that. A
+device that waits for trust does not stop the search for a missing trusted
+one.
+
+The SKI in an mDNS announcement only tells where to connect to. A service
+paired by the Pairing Service, known by SHIP ID and fingerprint, gets its SKI
+from the certificate that matches the fingerprint. `RemoteServiceConnected`
+is the first callback that carries it.
+
+`UnregisterRemoteService` (`hub/hub_connections_removal.go`) removes every
+entry that matches the identity, also one without a SKI, closes the
+connection and ends a dial in progress. The hello phase makes a service
+trusted with auto accept only; without it, the connection of a service that
+is not trusted ends there.
+
+mDNS (`mdns/mdns_limits.go`): at most 128 SHIP entries, 128 pairing requests
+and 16 addresses per entry are kept. SHIP gives no such numbers, they are
+chosen. A trusted service is kept in preference to others, through the
+optional method `IsMdnsServiceTrusted` of the report interface. Reports to
+the hub run one at a time and combine the changes that arrive meanwhile.
+The zeroconf module keeps a list of its own, which is not limited.
 
 Tags: `v0.7.0-sukramj.N`. The module path stays `github.com/enbility/ship-go`;
 consumers use a `replace` directive. License: MIT, unchanged (see LICENSE).
