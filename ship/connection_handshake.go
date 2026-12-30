@@ -110,9 +110,8 @@ func (c *ShipConnection) validateConnectionBeforeApproval() bool {
 //
 // This method accepts both SmeHelloStatePendingListen and SmeHelloStateReadyListen states
 // because the handshake can be aborted at any point before reaching SmeHelloStateOk.
-// The ReadyListen state is included to handle the case where an approve operation
-// transitions the state from PendingListen through ReadyInit to ReadyListen, but
-// the handshake should still be abortable until fully complete.
+// ReadyListen is the state of a trusted service that waits for the other side; an
+// approval does not pass through it.
 //
 // Similar to ApproveIfPending, this method prevents race conditions during
 // concurrent handshake operations by atomically checking and updating the state.

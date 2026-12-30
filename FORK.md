@@ -61,7 +61,8 @@ The zeroconf module keeps a list of its own, which is not limited.
 The websocket delivers messages as soon as a connection handler is created,
 and the reply to the own init message can arrive while that is still being
 sent. A message that arrived before the first handshake state was set was
-lost, and both sides waited for their 10 s timeout. It waits now until the
+lost, and the connection failed or both sides waited for their 10 s timeout. It
+waits now until the
 start is complete (`start` in `ship/connection_lifecycle.go`).
 
 mDNS reports are ignored while a connection attempt runs. The attempt ends
@@ -76,7 +77,9 @@ the send returns. The state and the timer that belong to the answer are set
 first there. An approval is checked before "ready" is sent, no longer after
 it, and one that comes just before the connection waits for trust is not
 lost. The states reported during an approval no longer include
-`SmeHelloStateReadyListen` for the server.
+`SmeHelloStateReadyListen` for the server. The wait for
+the reply to a prolongation request, without a waiting time from the other side,
+is 66 s; a unit error had made it 66 µs.
 
 Tags: `v0.7.0-sukramj.N`. The module path stays `github.com/enbility/ship-go`;
 consumers use a `replace` directive. License: MIT, unchanged (see LICENSE).
