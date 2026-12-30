@@ -18,6 +18,7 @@ Branch `eebus2mqtt` = upstream tag `v0.7.0` plus:
 | (this branch) | fix(ship): keep the first message of a connection |
 | (this branch) | fix(hub): always follow a failed connection attempt with another |
 | (this branch) | fix(ship): accept the answer to a message as soon as it is sent |
+| (this branch) | fix(ship): wait for "ready" of the other side after an approval |
 
 `processShipMdnsEntry` updated the `*api.MdnsEntry` held in `m.entries`
 without `m.mux`, while `copyMdnsEntries` (via `RequestMdnsEntries`, e.g.
@@ -74,12 +75,23 @@ connection ended at once. One attempt runs per SKI at a time
 Messages are handled on the websocket read loop. An approval and an expired
 timer send theirs from another goroutine, so the answer can be handled before
 the send returns. The state and the timer that belong to the answer are set
-first there. An approval is checked before "ready" is sent, no longer after
-it, and one that comes just before the connection waits for trust is not
-lost. The states reported during an approval no longer include
-`SmeHelloStateReadyListen` for the server. The wait for
+first there, or the answer waits until the approval is complete. An approval
+is checked before "ready" is sent, no longer after it, and one that comes just
+before the connection waits for trust is not lost. The wait for
 the reply to a prolongation request, without a waiting time from the other side,
 is 66 s; a unit error had made it 66 µs.
+
+An approval completes the hello phase only if the other side has sent "ready"
+already (SHIP 13.4.4.1.3). Otherwise the connection enters
+`SmeHelloStateReadyListen`, reports that state and waits, `T_hello_init` at
+first and longer if the other side asks for it. While a connection waits for
+the user, a message, an expired timer and an approval are handled one after the
+other (`ship/hello_order.go`); an approval that comes meanwhile returns true
+and follows. More than 16 of them meanwhile end the connection. The waiting time of a "ready" is remembered for the reply to a
+prolongation request, and one too short for such a request (1 s to 30 s) no
+longer ends the connection; below 1 s it still does. A hello message after the hello phase still ends
+the connection with error 2, as SHIP 13.4.4.2.3 and TC_SHIP_PROT_005 require,
+even if it only crossed our "ready".
 
 Tags: `v0.7.0-sukramj.N`. The module path stays `github.com/enbility/ship-go`;
 consumers use a `replace` directive. License: MIT, unchanged (see LICENSE).

@@ -19,11 +19,16 @@ type answeringWriter struct {
 	mux    sync.Mutex
 	sent   []string
 	answer func(sent string) // called on another goroutine
+	closed bool
 }
 
 func (w *answeringWriter) InitDataProcessing(api.WebsocketDataReaderInterface) {}
-func (w *answeringWriter) CloseDataConnection(int, string)                     {}
-func (w *answeringWriter) IsDataConnectionClosed() (bool, error)               { return false, nil }
+func (w *answeringWriter) CloseDataConnection(int, string) {
+	w.mux.Lock()
+	defer w.mux.Unlock()
+	w.closed = true
+}
+func (w *answeringWriter) IsDataConnectionClosed() (bool, error) { return false, nil }
 func (w *answeringWriter) WriteMessageToWebsocketConnection(msg []byte) error {
 	text := string(msg[1:])
 	w.mux.Lock()
@@ -42,6 +47,12 @@ func (w *answeringWriter) WriteMessageToWebsocketConnection(msg []byte) error {
 		}
 	}
 	return nil
+}
+
+func (w *answeringWriter) isClosed() bool {
+	w.mux.Lock()
+	defer w.mux.Unlock()
+	return w.closed
 }
 
 func (w *answeringWriter) count(part string) int {
@@ -89,6 +100,7 @@ func protocolMessage(c *ShipConnection, typ model.ProtocolHandshakeTypeType) mod
 func TestApprove_AnswerToReadyIsNotLost(t *testing.T) {
 	c, writer, _ := newOrderConnection(t, ShipRoleServer, true)
 	c.setState(model.SmeHelloStatePendingListen, nil)
+	c.receive(t, partnerReady)
 	writer.answer = func(sent string) {
 		if strings.Contains(sent, sentReady) {
 			c.receive(t, protocolMessage(c, model.ProtocolHandshakeTypeTypeAnnounceMax))
@@ -105,6 +117,7 @@ func TestApprove_AnswerToReadyIsNotLost(t *testing.T) {
 func TestApprove_AnswerToTheProposalIsNotLost(t *testing.T) {
 	c, writer, _ := newOrderConnection(t, ShipRoleClient, true)
 	c.setState(model.SmeHelloStatePendingListen, nil)
+	c.receive(t, partnerReady)
 	writer.answer = func(sent string) {
 		if strings.Contains(sent, sentAnnounce) {
 			c.receive(t, protocolMessage(c, model.ProtocolHandshakeTypeTypeSelect))
@@ -167,8 +180,11 @@ func TestPendingInit_TrustGivenMeanwhileIsNotLost(t *testing.T) {
 
 	c.setAndHandleState(model.SmeHelloState)
 
-	assert.Equal(t, model.SmeProtHStateServerListenProposal, c.getState())
+	assert.Equal(t, model.SmeHelloStateReadyListen, c.getState())
 	assert.Equal(t, 1, writer.count(sentReady))
+
+	c.receive(t, partnerReady)
+	assert.Equal(t, model.SmeProtHStateServerListenProposal, c.getState())
 }
 
 // The answer to a prolongation request sets the time of the next one. It must not be replaced by

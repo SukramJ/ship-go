@@ -58,6 +58,15 @@ type ShipConnection struct {
 	// messages, so this needs no lock.
 	acceptedProlongationRequests int
 
+	// the partner sent "ready" while we wait for the user, so an approval completes the hello phase
+	partnerReady bool
+
+	// The hello phase handles one thing at a time while it waits for the user, see
+	// hello_order.go. Guarded by mux.
+	helloBusy     bool        // a message, an expired timer or an approval is being handled
+	helloApproved bool        // the user approved meanwhile
+	helloEvents   []shipEvent // what else arrived meanwhile
+
 	startOnce    sync.Once
 	shutdownOnce sync.Once
 
