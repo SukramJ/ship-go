@@ -186,7 +186,10 @@ func (h *Hub) RegisterRemoteService(identity api.ServiceIdentity) {
 
 // Remove pairing using ServiceIdentity
 func (h *Hub) UnregisterRemoteService(identity api.ServiceIdentity) {
-	if service := h.serviceFor(identity); service != nil {
+	removed := false
+	// more than one entry can match, e.g. one with the SKI and one from the Pairing Service
+	for service := h.serviceFor(identity); service != nil; service = h.serviceFor(identity) {
+		removed = true
 		// The stored entry carries the authoritative pairing type — the
 		// caller-supplied identity may have been built from the SKI alone.
 		isAddCu := service.PairingType() == api.PairingTypeAddCu
@@ -203,6 +206,12 @@ func (h *Hub) UnregisterRemoteService(identity api.ServiceIdentity) {
 			h.addCuReplacementTracker.StopTimer(shipID)
 			h.reactivatePairingListener("Control Unit removed")
 		}
+		h.cancelConnectionDelayTimer(service.SKI())
+		h.removeConnectionAttemptCounter(service.SKI())
+		h.endConnections(service)
+	}
+	if removed {
+		return
 	}
 
 	h.cancelConnectionDelayTimer(identity.SKI)
@@ -570,6 +579,7 @@ func (h *Hub) OnPairingSuccess(remoteShipID, remoteFingerprint string) {
 		replacedService.SetTrusted(false)
 		h.removeServiceEntry(replacedService)
 		h.addCuReplacementTracker.StopTimer(replacedService.ShipID())
+		h.endConnections(replacedService)
 	}
 
 	// Build a candidate carrying everything we just learned and let the

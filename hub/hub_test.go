@@ -937,6 +937,7 @@ func (s *HandleShipHandshakeStateUpdateTestSuite) SetupTest() {
 
 	// Add test service for state updates
 	testService, _ := api.NewServiceDetails(s.testSKI, "", s.testShipID)
+	testService.SetTrusted(true) // only a trusted service passes the hello phase
 	success := s.hub.addService(testService)
 	require.True(s.T(), success, "Should add test service")
 }
@@ -1659,11 +1660,15 @@ func (s *HandleShipHandshakeStateUpdateTestSuite) TestHandleShipHandshakeStateUp
 }
 
 func (s *HandleShipHandshakeStateUpdateTestSuite) TestHandleShipHandshakeStateUpdate_TrustUpdateOnHelloOk() {
-	// Test that service trust is set when reaching SmeHelloStateOk
+	// Test that service trust is set when reaching SmeHelloStateOk with auto accept
+	s.hub.muxReg.Lock()
+	s.hub.autoaccept = true
+	s.hub.muxReg.Unlock()
 
 	// Verify initial state - service should not be trusted
 	service := s.hub.ServiceForIdentifier(s.testSKI, "")
 	require.NotNil(s.T(), service, "Service should exist")
+	service.SetTrusted(false)
 	assert.False(s.T(), service.Trusted(), "Service should start untrusted")
 
 	callbackReceived := make(chan struct{}, 1)

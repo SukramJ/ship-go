@@ -239,12 +239,18 @@ func TestReportMdnsEntries_ShipIDCheck_Valid(t *testing.T) {
 
 	hub.ReportMdnsEntries(entries, true)
 
-	// Assert the service now that it has the SKI
-	if service.SKI() != ski {
-		t.Errorf("Expected ski %s trusted and amended to the trust.. Got %s", ski, service.SKI())
+	// Assert a connection is initiated, but the announced SKI is not added to the trust: only the
+	// certificate that matches the fingerprint proves it
+	if !hub.isConnectionAttemptRunning(ski) {
+		t.Errorf("Expected a connection attempt to the announced service")
+	}
+	hub.cancelConnectionDelayTimer(ski)
+	if service.SKI() != "" {
+		t.Errorf("Expected the announced ski not to be amended to the trust.. Got %s", service.SKI())
 	}
 
 	// Step 2: try again with existing SKI but mDNS reports a different value
+	service.SetSKI(ski)
 	ski = "0123456789abcdef0123456789abcdefffffffff"
 	ski2 := "0123456789abcdef0123456789abcde000000000"
 	entries = map[string]*api.MdnsEntry{

@@ -48,10 +48,14 @@ func (h *Hub) HandleConnectionClosed(connection api.ShipConnectionInterface, han
 	if remoteService == nil || (!handshakeCompleted && !remoteService.Trusted()) {
 		// Convert SKI to ServiceIdentity for callback
 		disconnectedIdentity := api.SKIToServiceIdentity(connection.RemoteSKI())
+		if remoteService != nil {
+			h.forgetUntrustedService(remoteService)
+		}
 		h.hubReader.RemoteServiceDisconnected(disconnectedIdentity)
 		return
 	}
 
+	h.forgetUntrustedService(remoteService)
 	disconnectedIdentity := remoteService.ToServiceIdentity()
 	h.hubReader.RemoteServiceDisconnected(disconnectedIdentity)
 
@@ -118,8 +122,13 @@ func (h *Hub) HandleShipHandshakeStateUpdate(ski string, state model.ShipState) 
 		return
 	}
 
-	// overwrite service Paired value
-	if state.State == model.SmeHelloStateOk {
+	// The hello phase succeeds for a service that is trusted, or that is accepted automatically
+	// and so becomes trusted here. Otherwise its trust was removed during the handshake.
+	if state.State == model.SmeHelloStateOk && !service.Trusted() {
+		if !h.IsAutoAcceptEnabled() {
+			h.closeUntrusted(ski)
+			return
+		}
 		service.SetTrusted(true)
 	}
 
@@ -163,6 +172,10 @@ func (h *Hub) HandleShipHandshakeStateUpdate(ski string, state model.ShipState) 
 		// acting upon the new state is safe
 		go func() {
 			<-time.After(time.Millisecond * 500)
+			// the service may be gone meanwhile, then only its last state is of interest
+			if !h.isServiceKnown(service) && service.ConnectionStateDetail() != pairingDetail {
+				return
+			}
 			// Convert SKI to ServiceIdentity for callback
 			pairingIdentity := service.ToServiceIdentity()
 			h.hubReader.ServicePairingDetailUpdate(pairingIdentity, pairingDetail)

@@ -39,9 +39,8 @@ import (
 // hub_connections_unit_test.go.
 //
 // The client role verifies the trusted fingerprint during the handshake as well: after SHIP
-// Pairing (parType=fpSha256) the trusted entry holds a SHIP ID and a fingerprint, and the SKI is
-// taken from the unauthenticated mDNS announcement (hub_mdns.go), so only the fingerprint
-// authenticates the peer.
+// Pairing (parType=fpSha256) the trusted entry holds a SHIP ID and a fingerprint, and no SKI, so
+// only the fingerprint authenticates the peer.
 
 // spoofedCertificate builds the test tool's spoofed certificate.
 //
@@ -273,16 +272,16 @@ func TestSpoofedServerCertificateAbortsTlsHandshake(t *testing.T) {
 			errContains: "SKI mismatch",
 		},
 		{
-			// SHIP Pairing leaves a trusted entry with a SHIP ID and a fingerprint. hub_mdns.go
-			// takes the SKI from the mDNS announcement of that SHIP ID, so an impostor announcing
-			// it gets its own SKI into the entry, and only the fingerprint is left to reject it.
+			// SHIP Pairing leaves a trusted entry with a SHIP ID and a fingerprint. The SKI is not
+			// known, so for an impostor announcing that SHIP ID only the fingerprint is left to
+			// reject it. This holds even for an entry that has the impostor's SKI.
 			name: "ship_pairing_impostor_announcing_trusted_ship_id",
 			setup: func(t *testing.T) (tls.Certificate, *api.ServiceDetails) {
 				pairedCU, _, _ := legitimateCertificate(t, "paired-cu")
 				impostor, impostorSKI, _ := legitimateCertificate(t, "impostor")
 
 				service := newRemoteService(t, "", certificateFingerprint(t, pairedCU), "paired-cu-ship-id")
-				service.SetSKI(impostorSKI) // as hub_mdns.go does with the announced SKI
+				service.SetSKI(impostorSKI)
 
 				return impostor, service
 			},

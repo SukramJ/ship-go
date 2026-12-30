@@ -38,37 +38,9 @@ func (h *Hub) ReportMdnsEntries(entries map[string]*api.MdnsEntry, newEntries bo
 				continue
 			}
 		} else {
-			// devA via SHIP Pairing does not know the SKI at this point,
-			// but has the fingerprint and SHIP ID. The fingerprint is not announced via mDNS!
-
-			// Make sure SHIP ID is not empty
-			if len(entry.Identifier) == 0 {
-				continue
-			}
-
-			service = h.serviceForTrustedShipID(entry.Identifier)
+			service = h.serviceForAnnouncement(entry.Ski, entry)
 			if service == nil {
 				continue
-			}
-			// Make sure SKI is not present, to match our criteiron
-			if len(service.SKI()) != 0 {
-				continue
-			}
-			// Fingerprint format validation
-			if !cert.IsFingerprintFormatValid(service.Fingerprint()) {
-				continue
-			}
-			// Fingerprint is valid, add the found SKI in our trust,
-			// given that the fingerprint will be validated on handshake process
-			service.SetSKI(entry.Ski)
-			// Fold any other entry that now matches by the discovered SKI
-			// (typically an untrusted SKI+FP entry from a prior rejected
-			// incoming connection).
-			if merged, err := h.mergeOrAddService(service); err == nil {
-				service = merged
-			} else {
-				logging.Log().Error("mDNS: identifier conflict during merge",
-					"ski", entry.Ski, "shipID", entry.Identifier, "error", err)
 			}
 		}
 
@@ -118,6 +90,36 @@ func (h *Hub) ReportMdnsEntries(entries map[string]*api.MdnsEntry, newEntries bo
 	}
 
 	h.hubReader.VisibleRemoteMdnsServicesUpdated(remoteServices)
+}
+
+// serviceForAnnouncement returns the service an mDNS entry belongs to: the one with the announced
+// SKI, or a trusted one with the announced SHIP ID whose SKI is not known yet.
+//
+// The latter is a devA's view after SHIP Pairing: it has the fingerprint and the SHIP ID, and
+// the fingerprint is not announced via mDNS. Anyone can announce that SHIP ID, so the announced
+// SKI only tells where to connect to. The service learns its SKI from the certificate that
+// matches the fingerprint, on an incoming or an outgoing connection.
+func (h *Hub) serviceForAnnouncement(ski string, entry *api.MdnsEntry) *api.ServiceDetails {
+	if service := h.ServiceForIdentifier(ski, ""); service != nil {
+		return service
+	}
+
+	if len(entry.Identifier) == 0 {
+		return nil
+	}
+
+	service := h.serviceForTrustedShipID(entry.Identifier)
+	if service == nil || len(service.SKI()) != 0 || !cert.IsFingerprintFormatValid(service.Fingerprint()) {
+		return nil
+	}
+
+	return service
+}
+
+// IsMdnsServiceTrusted returns if an announced service claims to be a trusted one. The mDNS
+// manager uses it to keep its entry in preference to others; it does not prove an identity.
+func (h *Hub) IsMdnsServiceTrusted(ski, shipID string) bool {
+	return h.isServiceTrusted(ski, "") || (shipID != "" && h.serviceForTrustedShipID(shipID) != nil)
 }
 
 // cleanupRemovedMdnsEntries cancels connection attempts for SKIs no longer visible in mDNS

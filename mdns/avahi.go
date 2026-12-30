@@ -461,10 +461,12 @@ func (a *AvahiProvider) processService(service avahi.Service, remove bool, cb ap
 func (a *AvahiProvider) processRemovedService(service avahi.Service, cb api.MdnsResolveCB) error {
 	logging.Log().Tracef("mdns: avahi - process remove service: %v", service)
 
-	// get the elements for the service
-	a.muxEl.RLock()
-	elements := a.serviceElements[getServiceUniqueKey(service)]
-	a.muxEl.RUnlock()
+	// get the elements for the service, they are not needed any longer
+	key := getServiceUniqueKey(service)
+	a.muxEl.Lock()
+	elements := a.serviceElements[key]
+	delete(a.serviceElements, key)
+	a.muxEl.Unlock()
 
 	cb(elements, service.Name, service.Host, service.Type, nil, -1, true)
 

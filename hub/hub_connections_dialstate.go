@@ -3,6 +3,8 @@ package hub
 import (
 	"net"
 	"sync"
+
+	"github.com/enbility/ship-go/api"
 )
 
 // dialState tracks an outgoing connection attempt that has not been registered yet.
@@ -17,6 +19,10 @@ type dialState struct {
 	mux        sync.Mutex
 	conn       net.Conn
 	superseded bool
+
+	// the service being dialled, and whether it was removed meanwhile
+	service   *api.ServiceDetails
+	cancelled bool
 }
 
 func newDialState() *dialState {
@@ -34,7 +40,7 @@ func (d *dialState) adopt(conn net.Conn) {
 	defer d.mux.Unlock()
 
 	d.conn = conn
-	if d.superseded && conn != nil {
+	if (d.superseded || d.cancelled) && conn != nil {
 		_ = conn.Close()
 	}
 }
@@ -49,6 +55,24 @@ func (d *dialState) supersede() {
 		// closing the socket aborts an in-flight TLS handshake immediately
 		_ = d.conn.Close()
 	}
+}
+
+// cancel ends this dial because the service was removed.
+func (d *dialState) cancel() {
+	d.mux.Lock()
+	defer d.mux.Unlock()
+
+	d.cancelled = true
+	if d.conn != nil {
+		_ = d.conn.Close()
+	}
+}
+
+func (d *dialState) wasCancelled() bool {
+	d.mux.Lock()
+	defer d.mux.Unlock()
+
+	return d.cancelled
 }
 
 func (d *dialState) wasSuperseded() bool {
