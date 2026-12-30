@@ -178,9 +178,11 @@ func (c *ShipConnection) handshakeHello_PendingListen(timeout bool, message []by
 		}
 
 		c.stopTimerSafe()
+		c.partnerReady = true
 
 		// conversion is safe
 		newDuration := time.Duration(*hello.Waiting) * time.Millisecond // #nosec G115
+		c.lastReceivedWaitingValue = newDuration
 		duration := tHelloProlongThrInc
 		if newDuration >= duration {
 			// the duration has to be reduced
@@ -200,6 +202,9 @@ func (c *ShipConnection) handshakeHello_PendingListen(timeout bool, message []by
 			// that could bypass prolongation mechanisms or cause race conditions
 			c.setAndHandleState(model.SmeHelloStateAbort)
 		}
+
+		// too little time is left to ask for more, which is no reason to abort
+		return
 
 	case model.ConnectionHelloPhaseTypePending:
 		if hello.Waiting != nil && hello.ProlongationRequest == nil {

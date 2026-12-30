@@ -42,7 +42,7 @@ func (c *ShipConnection) handleShipMessage(timeout bool, message []byte) {
 		}
 	}
 
-	c.handleState(timeout, message)
+	c.handleEvent(timeout, message)
 }
 
 // set a new handshake state and handle timers if needed
@@ -148,11 +148,6 @@ func (c *ShipConnection) handleState(timeout bool, message []byte) {
 		c.handleState(timeout, message)
 
 	case model.SmeHelloStateReadyInit:
-		if len(message) > 0 {
-			// ApproveIfPending is about to send "ready", see there. The message was sent before
-			// that and changes nothing.
-			return
-		}
 		c.handshakeHello_Init()
 
 	case model.SmeHelloStateReadyListen:
@@ -344,7 +339,7 @@ func (c *ShipConnection) setHandshakeTimer(timerType timeoutTimerType, duration 
 		c.handshakeTimerRunning = false
 		c.handshakeTimerMux.Unlock()
 
-		c.handleState(true, nil)
+		c.handleEvent(true, nil)
 	})
 }
 

@@ -27,6 +27,9 @@ func (c *ShipConnection) AbortPendingHandshake() {
 //
 // The atomic implementation ensures that the state check and update happen together
 // while holding the lock, preventing race conditions.
+//
+// While a message is being handled, the approval is only noted and follows right after it. It
+// returns true then as well.
 func (c *ShipConnection) ApproveIfPending() bool {
 	c.mux.Lock()
 
@@ -35,11 +38,28 @@ func (c *ShipConnection) ApproveIfPending() bool {
 		return false
 	}
 
+	// A message or an expired timer is being handled, the approval follows right after it
+	if c.helloBusy {
+		c.helloApproved = true
+		c.mux.Unlock()
+		return true
+	}
+
 	// Update state while holding lock
+	c.helloBusy = true
 	c.smeState = model.SmeHelloStateReadyInit
 	c.mux.Unlock()
 
 	// Now handle state transitions without lock to avoid deadlock
+	approved := c.approve()
+	c.finishHelloEvent()
+
+	return approved
+}
+
+// approve switches from "pending" to "ready" (SHIP 13.4.4.1.3). Messages that arrive meanwhile
+// are handled after it, see hello_order.go.
+func (c *ShipConnection) approve() bool {
 	c.stopTimerSafe()
 
 	// Validate connection health and trust state before completing handshake
@@ -49,31 +69,23 @@ func (c *ShipConnection) ApproveIfPending() bool {
 		return false
 	}
 
-	if err := c.sendApproval(); err != nil {
+	if err := c.handshakeHelloSend(model.ConnectionHelloPhaseTypeReady, getHelloInitTimeout(), false); err != nil {
 		c.setAndHandleState(model.SmeHelloStateAbort)
 		return false
 	}
 
-	return true
-}
-
-// sendApproval sends "ready" and continues with the protocol handshake.
-//
-// This does not run on the websocket read loop, so the answer can be handled while the message is
-// still being sent. The state that accepts the answer therefore has to be set before: the client
-// answers with its protocol handshake proposal.
-func (c *ShipConnection) sendApproval() error {
-	if c.role == ShipRoleServer {
+	if c.partnerReady {
 		c.setAndHandleState(model.SmeHelloStateOk)
-		return c.handshakeHelloSend(model.ConnectionHelloPhaseTypeReady, getHelloInitTimeout(), false)
+		return true
 	}
 
-	// the server waits for our proposal, which has to follow "ready"
-	if err := c.handshakeHelloSend(model.ConnectionHelloPhaseTypeReady, getHelloInitTimeout(), false); err != nil {
-		return err
-	}
-	c.setAndHandleState(model.SmeHelloStateOk)
-	return nil
+	// The partner still has to send "ready", and may ask for more time. While pending, the
+	// Wait-For-Ready-Timer gives way to the prolongation timers and has no value to continue
+	// with, so it starts with the time announced above.
+	c.setHandshakeTimer(timeoutTimerTypeWaitForReady, getHelloInitTimeout())
+	c.setState(model.SmeHelloStateReadyListen, nil)
+
+	return true
 }
 
 // validateConnectionBeforeApproval performs security and connection health checks
@@ -110,8 +122,7 @@ func (c *ShipConnection) validateConnectionBeforeApproval() bool {
 //
 // This method accepts both SmeHelloStatePendingListen and SmeHelloStateReadyListen states
 // because the handshake can be aborted at any point before reaching SmeHelloStateOk.
-// ReadyListen is the state of a trusted service that waits for the other side; an
-// approval does not pass through it.
+// ReadyListen is the state of a trusted or approved service that waits for the other side.
 //
 // Similar to ApproveIfPending, this method prevents race conditions during
 // concurrent handshake operations by atomically checking and updating the state.

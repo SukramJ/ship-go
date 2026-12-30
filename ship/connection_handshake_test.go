@@ -55,7 +55,12 @@ func (s *ConnectionHandshakeSuite) TestApprovePendingHandshake_ValidationSuccess
 	conn.ApprovePendingHandshake()
 	// Allow time for state transitions to complete
 	time.Sleep(50 * time.Millisecond)
-	assert.Equal(s.T(), model.SmeProtHStateServerListenProposal, conn.smeState)
+	assert.Equal(s.T(), model.SmeHelloStateReadyListen, conn.getState())
+
+	// the other side is ready as well
+	conn.receive(s.T(), partnerReady)
+	assert.Equal(s.T(), model.SmeProtHStateServerListenProposal, conn.getState())
+	conn.stopTimerSafe()
 }
 
 func (s *ConnectionHandshakeSuite) TestAbortPendingHandshake() {
