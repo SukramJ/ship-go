@@ -58,6 +58,7 @@ type ShipConnection struct {
 	// messages, so this needs no lock.
 	acceptedProlongationRequests int
 
+	startOnce    sync.Once
 	shutdownOnce sync.Once
 
 	// limits logging of dropped SPINE data to once per connection

@@ -62,7 +62,19 @@ func (c *ShipConnection) DataHandler() api.WebsocketDataWriterInterface {
 
 // Run starts SHIP communication
 func (c *ShipConnection) Run() {
-	c.handleShipMessage(false, nil)
+	c.start()
+}
+
+// start enters the first handshake state, once. The websocket already delivers messages before
+// Run is called, and the reply to our own init may arrive before the state that expects it is
+// set. Such a message has to wait here, otherwise it is lost and both sides wait for their
+// timeout.
+func (c *ShipConnection) start() {
+	c.startOnce.Do(func() {
+		if c.getState() == model.CmiStateInitStart {
+			c.handshakeInit_cmiStateInitStart()
+		}
+	})
 }
 
 // ShipHandshakeState provides the current ship state and error value if the state is in error
