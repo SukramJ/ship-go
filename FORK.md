@@ -17,6 +17,7 @@ Branch `eebus2mqtt` = upstream tag `v0.7.0` plus:
 | (this branch) | fix(mdns): limit what is kept about announced services |
 | (this branch) | fix(ship): keep the first message of a connection |
 | (this branch) | fix(hub): always follow a failed connection attempt with another |
+| (this branch) | fix(ship): accept the answer to a message as soon as it is sent |
 
 `processShipMdnsEntry` updated the `*api.MdnsEntry` held in `m.entries`
 without `m.mux`, while `copyMdnsEntries` (via `RequestMdnsEntries`, e.g.
@@ -68,6 +69,14 @@ before it requests the next report, which therefore starts the next attempt;
 this also holds for an attempt that became obsolete and for one whose
 connection ended at once. One attempt runs per SKI at a time
 (`startConnectionAttempt` in `hub/hub_connections_retry.go`).
+
+Messages are handled on the websocket read loop. An approval and an expired
+timer send theirs from another goroutine, so the answer can be handled before
+the send returns. The state and the timer that belong to the answer are set
+first there. An approval is checked before "ready" is sent, no longer after
+it, and one that comes just before the connection waits for trust is not
+lost. The states reported during an approval no longer include
+`SmeHelloStateReadyListen` for the server.
 
 Tags: `v0.7.0-sukramj.N`. The module path stays `github.com/enbility/ship-go`;
 consumers use a `replace` directive. License: MIT, unchanged (see LICENSE).

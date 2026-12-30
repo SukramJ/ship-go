@@ -148,6 +148,11 @@ func (c *ShipConnection) handleState(timeout bool, message []byte) {
 		c.handleState(timeout, message)
 
 	case model.SmeHelloStateReadyInit:
+		if len(message) > 0 {
+			// ApproveIfPending is about to send "ready", see there. The message was sent before
+			// that and changes nothing.
+			return
+		}
 		c.handshakeHello_Init()
 
 	case model.SmeHelloStateReadyListen:

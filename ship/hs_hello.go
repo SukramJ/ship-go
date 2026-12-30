@@ -139,6 +139,12 @@ func (c *ShipConnection) handshakeHello_PendingInit() {
 
 	if !c.infoProvider.AllowWaitingForTrust(c.remoteSKI) {
 		c.setAndHandleState(model.SmeHelloStateAbort)
+		return
+	}
+
+	// an approval that came before the state was set had no effect
+	if c.infoProvider.IsRemoteServiceForSKIPaired(c.remoteSKI) {
+		c.ApproveIfPending()
 	}
 }
 
@@ -251,18 +257,23 @@ func (c *ShipConnection) handshakeHello_PendingListen(timeout bool, message []by
 }
 
 func (c *ShipConnection) handshakeHello_PendingProlongationRequest() {
-	if err := c.handshakeHelloSend(model.ConnectionHelloPhaseTypePending, 0, true); err != nil {
-		c.endHandshakeWithError(err)
-		return
-	}
-
 	// Use the last received waiting value for the prolongation request reply timer
 	timeout := c.lastReceivedWaitingValue
 	if timeout == 0 {
 		// Fallback to default timeout if no waiting value was received
 		timeout = getHelloInitTimeout()
 	}
-	c.setHandshakeTimer(timeoutTimerTypeProlongRequestReply, timeout)
+	c.sendProlongationRequest(timeout)
+}
+
+// sendProlongationRequest asks for more time and waits for the reply, at most for the given time.
+// The timer is started before: the reply is handled on another goroutine and starts its own.
+func (c *ShipConnection) sendProlongationRequest(replyTimeout time.Duration) {
+	c.setHandshakeTimer(timeoutTimerTypeProlongRequestReply, replyTimeout)
+
+	if err := c.handshakeHelloSend(model.ConnectionHelloPhaseTypePending, 0, true); err != nil {
+		c.endHandshakeWithError(err)
+	}
 }
 
 func (c *ShipConnection) handshakeHello_PendingTimeout() {
@@ -271,16 +282,10 @@ func (c *ShipConnection) handshakeHello_PendingTimeout() {
 		return
 	}
 
-	if err := c.handshakeHelloSend(model.ConnectionHelloPhaseTypePending, 0, true); err != nil {
-		c.endHandshakeWithError(err)
-		return
-	}
-
 	if c.lastReceivedWaitingValue == 0 {
-		newValue := float64(getHelloInitTimeout().Milliseconds()) * 1.1
-		c.lastReceivedWaitingValue = time.Duration(newValue)
+		c.lastReceivedWaitingValue = getHelloInitTimeout() * 11 / 10
 	}
-	c.setHandshakeTimer(timeoutTimerTypeProlongRequestReply, c.lastReceivedWaitingValue)
+	c.sendProlongationRequest(c.lastReceivedWaitingValue)
 }
 
 func (c *ShipConnection) handshakeHelloSend(phase model.ConnectionHelloPhaseType, waitingDuration time.Duration, prolongation bool) error {

@@ -101,12 +101,12 @@ func (c *ShipConnection) handshakeProtocol_smeProtHStateClientInit() {
 	protocolHandshake := c.protocolHandshake()
 	protocolHandshake.MessageProtocolHandshake.HandshakeType = model.ProtocolHandshakeTypeTypeAnnounceMax
 
+	// before the proposal is sent, as this can run in ApproveIfPending
+	c.setState(model.SmeProtHStateClientListenChoice, nil)
+
 	if err := c.sendShipModel(model.MsgTypeControl, protocolHandshake); err != nil {
 		c.endHandshakeWithError(err)
-		return
 	}
-
-	c.setState(model.SmeProtHStateClientListenChoice, nil)
 }
 
 func (c *ShipConnection) handshakeProtocol_smeProtHStateClientListenChoice(message []byte) {
