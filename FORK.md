@@ -15,6 +15,9 @@ Branch `eebus2mqtt` = upstream tag `v0.7.0` plus:
 | (this branch) | fix(hub): take the SKI of a service from its certificate only |
 | (this branch) | fix(hub): removing a service ends every entry, dial and connection |
 | (this branch) | fix(mdns): limit what is kept about announced services |
+| (this branch) | fix(ship): keep the first message of a connection |
+| (this branch) | fix(hub): always follow a failed connection attempt with another |
+| (this branch) | fix(ship): accept the answer to a message as soon as it is sent |
 
 `processShipMdnsEntry` updated the `*api.MdnsEntry` held in `m.entries`
 without `m.mux`, while `copyMdnsEntries` (via `RequestMdnsEntries`, e.g.
@@ -54,6 +57,29 @@ chosen. A trusted service is kept in preference to others, through the
 optional method `IsMdnsServiceTrusted` of the report interface. Reports to
 the hub run one at a time and combine the changes that arrive meanwhile.
 The zeroconf module keeps a list of its own, which is not limited.
+
+The websocket delivers messages as soon as a connection handler is created,
+and the reply to the own init message can arrive while that is still being
+sent. A message that arrived before the first handshake state was set was
+lost, and the connection failed or both sides waited for their 10 s timeout. It
+waits now until the
+start is complete (`start` in `ship/connection_lifecycle.go`).
+
+mDNS reports are ignored while a connection attempt runs. The attempt ends
+before it requests the next report, which therefore starts the next attempt;
+this also holds for an attempt that became obsolete and for one whose
+connection ended at once. One attempt runs per SKI at a time
+(`startConnectionAttempt` in `hub/hub_connections_retry.go`).
+
+Messages are handled on the websocket read loop. An approval and an expired
+timer send theirs from another goroutine, so the answer can be handled before
+the send returns. The state and the timer that belong to the answer are set
+first there. An approval is checked before "ready" is sent, no longer after
+it, and one that comes just before the connection waits for trust is not
+lost. The states reported during an approval no longer include
+`SmeHelloStateReadyListen` for the server. The wait for
+the reply to a prolongation request, without a waiting time from the other side,
+is 66 s; a unit error had made it 66 µs.
 
 Tags: `v0.7.0-sukramj.N`. The module path stays `github.com/enbility/ship-go`;
 consumers use a `replace` directive. License: MIT, unchanged (see LICENSE).

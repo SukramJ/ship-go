@@ -41,7 +41,6 @@ func (c *ShipConnection) ApproveIfPending() bool {
 
 	// Now handle state transitions without lock to avoid deadlock
 	c.stopTimerSafe()
-	c.handleState(false, nil)
 
 	// Validate connection health and trust state before completing handshake
 	if !c.validateConnectionBeforeApproval() {
@@ -50,9 +49,31 @@ func (c *ShipConnection) ApproveIfPending() bool {
 		return false
 	}
 
-	c.setAndHandleState(model.SmeHelloStateOk)
+	if err := c.sendApproval(); err != nil {
+		c.setAndHandleState(model.SmeHelloStateAbort)
+		return false
+	}
 
 	return true
+}
+
+// sendApproval sends "ready" and continues with the protocol handshake.
+//
+// This does not run on the websocket read loop, so the answer can be handled while the message is
+// still being sent. The state that accepts the answer therefore has to be set before: the client
+// answers with its protocol handshake proposal.
+func (c *ShipConnection) sendApproval() error {
+	if c.role == ShipRoleServer {
+		c.setAndHandleState(model.SmeHelloStateOk)
+		return c.handshakeHelloSend(model.ConnectionHelloPhaseTypeReady, getHelloInitTimeout(), false)
+	}
+
+	// the server waits for our proposal, which has to follow "ready"
+	if err := c.handshakeHelloSend(model.ConnectionHelloPhaseTypeReady, getHelloInitTimeout(), false); err != nil {
+		return err
+	}
+	c.setAndHandleState(model.SmeHelloStateOk)
+	return nil
 }
 
 // validateConnectionBeforeApproval performs security and connection health checks
@@ -89,9 +110,8 @@ func (c *ShipConnection) validateConnectionBeforeApproval() bool {
 //
 // This method accepts both SmeHelloStatePendingListen and SmeHelloStateReadyListen states
 // because the handshake can be aborted at any point before reaching SmeHelloStateOk.
-// The ReadyListen state is included to handle the case where an approve operation
-// transitions the state from PendingListen through ReadyInit to ReadyListen, but
-// the handshake should still be abortable until fully complete.
+// ReadyListen is the state of a trusted service that waits for the other side; an
+// approval does not pass through it.
 //
 // Similar to ApproveIfPending, this method prevents race conditions during
 // concurrent handshake operations by atomically checking and updating the state.

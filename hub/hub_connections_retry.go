@@ -20,57 +20,64 @@ func (h *Hub) coordinateConnectionInitations(ski string, entry *api.MdnsEntry) {
 		return
 	}
 
-	if h.isConnectionAttemptRunning(ski) {
+	if !h.startConnectionAttempt(ski) {
 		return
 	}
-
-	h.setConnectionAttemptRunning(ski, true)
 
 	counter, duration := h.getConnectionInitiationDelayTime(ski)
 
 	logging.Log().Debugf("delaying connection to %s by %s to minimize double connection probability", ski, duration)
 
-	// Create a cancellable timer
-	timer := newConnectionDelayTimer(duration, func() {
+	// The timer can be cancelled if needed
+	h.startConnectionDelayTimer(ski, duration, func() {
 		h.prepareConnectionInitation(ski, counter, entry)
 	})
-
-	// Store the timer so it can be cancelled if needed
-	h.storeConnectionDelayTimer(ski, timer)
 }
 
 // prepareConnectionInitation is invoked by coordinateConnectionInitations either with a delay or directly
 // when initiating a pairing process
 func (h *Hub) prepareConnectionInitation(ski string, counter int, entry *api.MdnsEntry) {
-	defer func() {
-		h.setConnectionAttemptRunning(ski, false)
-	}()
+	again := h.runConnectionAttempt(ski, counter, entry)
+
+	// Reports are ignored while an attempt is running. So it has to end before the entries are
+	// requested, otherwise the report can come too early and no further attempt follows.
+	h.setConnectionAttemptRunning(ski, false)
+
+	if again {
+		h.checkAutoReannounce()
+	}
+}
+
+// runConnectionAttempt tries to connect to the service. Returns true if a further attempt is
+// needed: it failed, it is obsolete, or the connection has already ended.
+func (h *Hub) runConnectionAttempt(ski string, counter int, entry *api.MdnsEntry) bool {
 	// check if the current counter is still the same, otherwise this counter is irrelevant
 	currentCounter, exists := h.getCurrentConnectionAttemptCounter(ski)
-	if !exists || currentCounter != counter {
-		return
-	}
+	obsolete := !exists || currentCounter != counter
 
 	// connection attempt is not relevant if the device is no longer paired
 	// or it is not queued for pairing
 	service := h.serviceForAnnouncement(ski, entry)
-	if service == nil {
-		return
-	}
-
-	if !service.Trusted() {
-		return
+	if service == nil || !service.Trusted() {
+		return false
 	}
 
 	// connection attempt is not relevant if the device is already connected
 	if h.isSkiConnected(ski) {
-		return
+		return false
+	}
+
+	if obsolete {
+		return true
 	}
 
 	// now initiate the connection
-	if success := h.initateConnection(service, entry); !success {
-		h.checkAutoReannounce()
+	if !h.initateConnection(service, entry) {
+		return true
 	}
+
+	// The announced SKI may not be the one of the service, see serviceForAnnouncement
+	return h.connectionForService(service) == nil
 }
 
 // increaseConnectionAttemptCounter increases the connection attempt counter for the given ski
@@ -132,6 +139,19 @@ func (h *Hub) getConnectionInitiationDelayTime(ski string) (int, time.Duration) 
 	duration := rand.Intn(maxRange-minRange) + minRange
 
 	return counter, time.Duration(duration) * time.Millisecond
+}
+
+// startConnectionAttempt marks a connection attempt as running, unless one already is. Returns
+// false in that case.
+func (h *Hub) startConnectionAttempt(ski string) bool {
+	h.muxConAttempt.Lock()
+	defer h.muxConAttempt.Unlock()
+
+	if h.connectionAttemptRunning[ski] {
+		return false
+	}
+	h.connectionAttemptRunning[ski] = true
+	return true
 }
 
 // setConnectionAttemptRunning sets if a connection attempt is running/in progress

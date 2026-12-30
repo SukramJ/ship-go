@@ -46,6 +46,20 @@ func (h *Hub) storeConnectionDelayTimer(ski string, timer *connectionDelayTimer)
 	h.muxTimers.Lock()
 	defer h.muxTimers.Unlock()
 
+	h.replaceConnectionDelayTimer(ski, timer)
+}
+
+// startConnectionDelayTimer creates and stores a timer for a SKI. No other timer can be stored in
+// between, so an attempt that ends quickly does not cancel the one that follows it.
+func (h *Hub) startConnectionDelayTimer(ski string, duration time.Duration, f func()) {
+	h.muxTimers.Lock()
+	defer h.muxTimers.Unlock()
+
+	h.replaceConnectionDelayTimer(ski, newConnectionDelayTimer(duration, f))
+}
+
+// replaceConnectionDelayTimer needs to be called with muxTimers held
+func (h *Hub) replaceConnectionDelayTimer(ski string, timer *connectionDelayTimer) {
 	// Cancel any existing timer
 	if existing, ok := h.connectionDelayTimers[ski]; ok {
 		existing.Stop()

@@ -61,6 +61,8 @@ func (c *ShipConnection) setDataReader(reader api.ShipConnectionDataReaderInterf
 
 // HandleIncomingWebsocketMessage routes the incoming message to either SHIP or SPINE message handlers
 func (c *ShipConnection) HandleIncomingWebsocketMessage(message []byte) {
+	c.start()
+
 	// SHIP 13.4.5.2.1: SPINE data is carried in "data" messages with MessageType 0x02. Route on
 	// that header byte: scanning the content would misroute SME control messages that happen to
 	// contain "datagram", e.g. in a SHIP ID.
