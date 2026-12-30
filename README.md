@@ -197,8 +197,11 @@ The connection limit helps protect resource-constrained devices (e.g., Raspberry
 - Development mistakes (script loops)
 - General resource exhaustion
 
-When the limit is reached:
-- Incoming connections receive HTTP 503 (Service Unavailable)
+Trusted services count, but are always connected, also when the limit is reached. For any other
+service then:
+- An incoming connection takes the slot of the service that has waited longest for trust, from the
+  address with the most waiting connections. If none is waiting, it receives HTTP 503 (Service
+  Unavailable)
 - Outgoing connection attempts return an error
 
 ## SHIP Pairing Service Integration

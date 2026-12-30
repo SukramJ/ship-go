@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -50,6 +51,11 @@ type Hub struct {
 	// see SHIP 12.2.2 and hub_connections_dialstate.go
 	connectionsInitiating map[string]*dialState
 
+	// incoming connections being set up per SKI, and the registered ones of services that
+	// were not trusted when they connected; guarded by muxCon, see hub_connections_limit.go
+	connectionsAdmitted map[string]int
+	waitingConnections  map[string]waitingConnection
+
 	port        int
 	certificate tls.Certificate
 
@@ -82,7 +88,7 @@ type Hub struct {
 	connectionDelayTimers map[string]*connectionDelayTimer
 	muxTimers             sync.RWMutex
 
-	// Maximum number of simultaneous connections allowed
+	// Maximum number of simultaneous connections allowed, except for trusted services
 	// Default is 10 if not configured
 	maxConnections int
 
@@ -673,7 +679,8 @@ func (h *Hub) numberPairedServices() int {
 	return amount
 }
 
-// SetMaxConnections sets the maximum number of simultaneous connections allowed
+// SetMaxConnections sets the maximum number of simultaneous connections allowed. Trusted
+// services count, but are always connected, also beyond this number.
 // A value of 0 or less will use the default of 10
 func (h *Hub) SetMaxConnections(maxConnections int) {
 	h.muxCon.Lock()
@@ -688,8 +695,15 @@ func (h *Hub) SetMaxConnections(maxConnections int) {
 // startup mDNS if a paired service is not connected
 func (h *Hub) checkAutoReannounce() {
 	countPairedServices := h.numberPairedServices()
+	// a connection of a service that waits for trust does not replace a missing one
+	countConnections := 0
+	trusted := h.trustedSKIs()
 	h.muxCon.RLock()
-	countConnections := len(h.connections)
+	for ski := range h.connections {
+		if trusted[ski] {
+			countConnections++
+		}
+	}
 	h.muxCon.RUnlock()
 
 	if countPairedServices > countConnections {
@@ -756,12 +770,14 @@ func (h *Hub) StopAddCuReplacementTimer(service *api.ServiceDetails) {
 // that are trusted but not currently connected during hub startup.
 // This ensures the Device Replacement Timing Logic works correctly across application restarts.
 func (h *Hub) startAddCuReplacementTimersForOfflineDevices() {
+	// connectionForService locks muxReg itself
 	h.muxReg.RLock()
-	defer h.muxReg.RUnlock()
+	services := slices.Clone(h.remoteServices)
+	h.muxReg.RUnlock()
 
 	offlineAddCuCount := 0
 
-	for _, service := range h.remoteServices {
+	for _, service := range services {
 		// Only process AddCu devices (devices paired via SHIP Pairing Service)
 		if service.PairingType() != api.PairingTypeAddCu {
 			continue

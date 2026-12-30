@@ -63,7 +63,8 @@ type HubInterface interface {
 	// Get Service Details for a Service SKI and fingerprint
 	ServiceForIdentifier(ski string, fingerprint string) *ServiceDetails
 
-	// Sets the maximum number of simultaneous connections allowed
+	// Sets the maximum number of simultaneous connections allowed. Trusted services count, but
+	// are always connected, also beyond this number.
 	// A value of 0 or less will use the default of 10
 	SetMaxConnections(maxConnections int)
 

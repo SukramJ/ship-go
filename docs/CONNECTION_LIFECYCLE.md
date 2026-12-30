@@ -192,14 +192,14 @@ hub.SetMaxConnections(5)  // Decrease for constrained devices
 ### Limit Enforcement
 
 **When Limit Reached**:
-- **Incoming connections**: Receive HTTP 503 Service Unavailable
-- **Outgoing connections**: Return error from `ConnectSKI()`
-- **Existing connections**: Continue normally
+- **Trusted services**: Are always connected, incoming and outgoing
+- **Other incoming connections**: Take the slot of the service that has waited longest for trust, from
+  the address with the most waiting connections. If none is waiting, they receive HTTP 503 Service Unavailable
+- **Other outgoing connections**: Return an error
 
 **Connection Prioritization**:
-- Established connections have priority
-- New connections queued if under limit
-- No preemption of existing connections
+- Connections of trusted services are never closed for another one
+- A connection that waits for trust can be closed for a newer one
 
 ### Resource Monitoring
 

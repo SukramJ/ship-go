@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"maps"
 	"time"
 
 	"github.com/enbility/ship-go/api"
@@ -219,12 +220,14 @@ func (h *Hub) connectionForService(service *api.ServiceDetails) api.ShipConnecti
 		return nil
 	}
 
+	// a copy, so muxReg is not locked while holding muxCon, see CONCURRENCY_GUIDE.md
 	h.muxCon.RLock()
-	defer h.muxCon.RUnlock()
+	connections := maps.Clone(h.connections)
+	h.muxCon.RUnlock()
 
 	// Fast path: Direct SKI lookup (most common case)
 	if ski := service.SKI(); ski != "" {
-		if conn, exists := h.connections[ski]; exists {
+		if conn, exists := connections[ski]; exists {
 			return conn
 		}
 	}
@@ -238,7 +241,7 @@ func (h *Hub) connectionForService(service *api.ServiceDetails) api.ShipConnecti
 		return nil // No fallback identifiers available
 	}
 
-	for connSKI, conn := range h.connections {
+	for connSKI, conn := range connections {
 		// Get the service details for this connection's remote service
 		// Use thread-safe service lookup to get connection's service details
 		h.muxReg.RLock()
@@ -289,5 +292,6 @@ func (h *Hub) UnregisterConnectionIfMatch(ski string, conn api.ShipConnectionInt
 	}
 
 	delete(h.connections, ski)
+	delete(h.waitingConnections, ski)
 	return true
 }

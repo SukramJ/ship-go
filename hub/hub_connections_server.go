@@ -73,22 +73,6 @@ func (h *Hub) verifyPeerCertificate(rawCerts [][]byte, verifiedChains [][]*x509.
 	return nil
 }
 
-// isDoubleConnectionRequest reports whether an incoming request comes from a SKI that
-// already has a connection, i.e. whether it is a double connection in the sense of
-// SHIP 12.2.2 rather than an additional peer.
-func (h *Hub) isDoubleConnectionRequest(r *http.Request) bool {
-	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
-		return false
-	}
-
-	ski, err := cert.SkiFromCertificate(r.TLS.PeerCertificates[0])
-	if err != nil {
-		return false
-	}
-
-	return h.isSkiConnected(util.NormalizeSKI(ski))
-}
-
 // startWebsocketServer starts the SHIP websocket server
 func (h *Hub) startWebsocketServer() error {
 	addr := fmt.Sprintf(":%d", h.port)
@@ -124,20 +108,13 @@ func (h *Hub) startWebsocketServer() error {
 // ServeHTTP handles incoming HTTP connection requests
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Check connection limit before accepting new connections.
-	//
-	// A second connection from a SKI we are already connected to is exempt: it replaces
-	// the existing one rather than adding to the total, and SHIP 12.2.2 requires such a
-	// double connection to be resolved by SKI comparison, not rejected on capacity.
-	h.muxCon.RLock()
-	currentConnections := len(h.connections)
-	maxConnections := h.maxConnections
-	h.muxCon.RUnlock()
-
-	if currentConnections >= maxConnections && !h.isDoubleConnectionRequest(r) {
-		logging.Log().Debug("connection limit reached, rejecting new connection", currentConnections, maxConnections)
+	requestSKI, requestFingerprint := requestIdentifiers(r)
+	release, admitted := h.admitConnection(requestSKI, requestHost(r), h.isServiceTrusted(requestSKI, requestFingerprint))
+	if !admitted {
 		http.Error(w, "Connection limit reached", http.StatusServiceUnavailable)
 		return
 	}
+	defer release()
 
 	upgrader := websocket.Upgrader{
 		CheckOrigin:  func(r *http.Request) bool { return true },
@@ -222,5 +199,13 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		logging.Log().Debug("double connection on the smaller-SKI side, keeping the most recent one for now", service.SKI())
 	}
 
+	waiting := !service.Trusted()
 	h.startShipConnection(conn, service, ship.ShipRoleServer)
+	if waiting {
+		h.noteWaiting(service.SKI(), requestHost(r))
+	}
+
+	// the connection may have ended before it was registered
+	release()
+	h.forgetUntrustedService(service)
 }
