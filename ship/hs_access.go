@@ -73,6 +73,12 @@ func (c *ShipConnection) handleAccessMethodsRequest() error {
 	return c.sendShipModel(model.MsgTypeControl, accessMethods)
 }
 
+// shipIDRegistrar is implemented by a provider that can refuse a reported SHIP ID, e.g. because it
+// is the one of another service. It is used in place of ReportServiceShipID.
+type shipIDRegistrar interface {
+	RegisterServiceShipID(ski, shipID string) error
+}
+
 // handleAccessMethodsResponse processes an incoming access methods response
 // by validating and storing the remote SHIP ID
 func (c *ShipConnection) handleAccessMethodsResponse(accessMethods *model.AccessMethods) error {
@@ -91,6 +97,13 @@ func (c *ShipConnection) handleAccessMethodsResponse(accessMethods *model.Access
 
 	// Save and report the SHIP ID if this is the first time we see it
 	if len(c.remoteShipID) == 0 {
+		if registrar, ok := c.infoProvider.(shipIDRegistrar); ok {
+			if err := registrar.RegisterServiceShipID(c.remoteSKI, remoteID); err != nil {
+				return err
+			}
+			c.remoteShipID = remoteID
+			return nil
+		}
 		c.remoteShipID = remoteID
 		c.infoProvider.ReportServiceShipID(c.remoteSKI, c.remoteShipID)
 	}

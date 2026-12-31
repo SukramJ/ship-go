@@ -2,6 +2,7 @@ package hub
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/enbility/ship-go/api"
@@ -77,26 +78,59 @@ func (h *Hub) HandleConnectionClosed(connection api.ShipConnectionInterface, han
 }
 
 // report the ship ID provided during the handshake
+//
+// The connection ends if the SHIP ID is refused, see RegisterServiceShipID.
 func (h *Hub) ReportServiceShipID(ski string, shipID string) {
-	service := h.ServiceForIdentifier(ski, "")
-	if service == nil {
+	err := h.RegisterServiceShipID(ski, shipID)
+	if err == nil {
 		return
 	}
-	if service.ShipID() == "" {
-		service.SetShipID(shipID)
-		// The new ShipID may match a separate ShipID-only entry created
-		// earlier (e.g. by RegisterRemoteService with no SKI yet). Merge
-		// to fold them so SKI-keyed lookups stop missing the trust state.
-		if merged, err := h.mergeOrAddService(service); err == nil {
-			service = merged
-		} else {
-			logging.Log().Error("ReportServiceShipID: identifier conflict during merge",
-				"ski", ski, "shipID", shipID, "error", err)
-		}
+
+	logging.Log().Error("closing connection, the reported SHIP ID is refused", "ski", ski, "error", err)
+	h.muxCon.RLock()
+	connection := h.connections[ski]
+	h.muxCon.RUnlock()
+	if connection != nil {
+		go connection.CloseConnection(true, 0, err.Error())
+	}
+}
+
+// RegisterServiceShipID stores the SHIP ID a service reported during the handshake. It returns
+// ErrShipIDMismatch, and changes nothing, if trust in the service was established for another
+// SHIP ID, or if the SHIP ID belongs to another service.
+//
+// The SHIP connection uses it in place of ReportServiceShipID, so that it can end with that error
+// before it is reported as complete.
+func (h *Hub) RegisterServiceShipID(ski string, shipID string) error {
+	service := h.ServiceForIdentifier(ski, "")
+	if service == nil {
+		return nil
 	}
 
-	connectedIdentity := service.ToServiceIdentity()
-	h.hubReader.ServiceUpdated(connectedIdentity)
+	switch known := service.ShipID(); {
+	case known == "" && shipID != "":
+		candidate, err := api.NewServiceDetails(service.SKI(), service.Fingerprint(), shipID)
+		if err != nil {
+			return err
+		}
+		// The new ShipID may match a separate entry without a SKI. Merge to fold them so
+		// SKI-keyed lookups stop missing the trust state.
+		merged, err := h.mergeOrAddService(candidate)
+		if err != nil {
+			return fmt.Errorf("%w: '%s' belongs to another service: %w", api.ErrShipIDMismatch, shipID, err)
+		}
+		if merged == candidate {
+			// the service was removed meanwhile, its entry must not come back
+			h.removeServiceEntry(candidate)
+			return nil
+		}
+		service = merged
+	case known != shipID:
+		return fmt.Errorf("%w for remote SKI %s: expected '%s', got '%s'", api.ErrShipIDMismatch, ski, known, shipID)
+	}
+
+	h.hubReader.ServiceUpdated(service.ToServiceIdentity())
+	return nil
 }
 
 // check if the user is still able to trust the connection
