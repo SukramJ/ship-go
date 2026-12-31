@@ -129,6 +129,11 @@ type MdnsManager struct {
 	pairingCallback func(*api.ShipPairingTXT) bool
 
 	mdnsProvider api.MdnsProviderInterface
+	muxProvider  sync.RWMutex // guards the field, not the provider
+
+	// announceMux is held while the announcement of the _ship._tcp service changes, and while
+	// Shutdown takes the provider away: nothing is announced after that. It guards instanceID.
+	announceMux sync.Mutex
 
 	// providerFactory creates provider instances, can be overridden for testing
 	providerFactory *ProviderFactory
@@ -344,11 +349,12 @@ func (m *MdnsManager) Start(pairingMode api.PairingMode, cb api.MdnsReportInterf
 	switch m.providerSelection {
 	case MdnsProviderSelectionTestSetup:
 		// For test setup, provider should already be set - validate and continue
-		if m.mdnsProvider == nil {
+		provider := m.provider()
+		if provider == nil {
 			return fmt.Errorf("test provider must be set before starting with MdnsProviderSelectionTestSetup")
 		}
 		// Start the test provider only once
-		if !m.mdnsProvider.Start(pairingMode, true, m.processMdnsEntry) {
+		if !provider.Start(pairingMode, true, m.processMdnsEntry) {
 			return fmt.Errorf("test provider failed to start")
 		}
 	default:
@@ -375,7 +381,7 @@ func (m *MdnsManager) Start(pairingMode api.PairingMode, cb api.MdnsReportInterf
 	}
 
 	// Validate that a provider was successfully set
-	if m.mdnsProvider == nil {
+	if m.provider() == nil {
 		return fmt.Errorf("failed to initialize any mDNS provider (selection: %d)", m.providerSelection)
 	}
 
@@ -500,6 +506,14 @@ func (m *MdnsManager) attemptResolveMapping() {
 // that would cause remote devices to believe this service has left the network, which
 // could break existing EEBUS/SHIP connections on interfaces that are still operational.
 func (m *MdnsManager) reannounceWithNewInterfaces() {
+	m.announceMux.Lock()
+	defer m.announceMux.Unlock()
+
+	provider := m.provider()
+	if provider == nil {
+		return
+	}
+
 	wasAnnounced := m.isServiceAnnounced()
 	pairingWasAnnounced := m.IsPairingServiceAnnounced()
 
@@ -519,14 +533,14 @@ func (m *MdnsManager) reannounceWithNewInterfaces() {
 		if errors.Is(err, ErrNoInterfacesAvailable) {
 			logging.Log().Debug("mdns: still no interfaces available during refresh")
 			if wasAnnounced {
-				m.UnannounceMdnsEntry()
+				m.unannounceEntry()
 			}
 			if pairingWasAnnounced {
 				// Tear down provider-side instances only. announcedPairings (the logical entries)
 				// are preserved so services are re-announced when interfaces reappear.
 				m.announcedPairingsMux.Lock()
 				for _, entry := range m.announcedPairings {
-					_ = m.mdnsProvider.UnannounceService(entry.providerID)
+					_ = provider.UnannounceService(entry.providerID)
 					entry.providerID = "" // mark as not currently active
 				}
 				m.announcedPairingsMux.Unlock()
@@ -545,7 +559,7 @@ func (m *MdnsManager) reannounceWithNewInterfaces() {
 	// by creating the new server/entry group before shutting down the old one.
 	m.setIsServiceAnnounce(false) // bypass AnnounceMdnsEntry's already-announced early-return
 
-	if err := m.AnnounceMdnsEntry(); err != nil {
+	if err := m.announceEntry(); err != nil {
 		logging.Log().Debug("mdns: announcement failed:", err)
 		// the previous announcement is still live, keep the state consistent
 		m.setIsServiceAnnounce(wasAnnounced)
@@ -556,7 +570,7 @@ func (m *MdnsManager) reannounceWithNewInterfaces() {
 	// this the provider-side object (an avahi EntryGroup) is leaked on every
 	// interface change until the daemon's per-client object limit is hit.
 	if oldInstanceID != "" && oldInstanceID != m.instanceID {
-		_ = m.mdnsProvider.UnannounceService(oldInstanceID)
+		_ = provider.UnannounceService(oldInstanceID)
 	}
 
 	// Re-announce all pairing services with the updated interface list.
@@ -567,7 +581,7 @@ func (m *MdnsManager) reannounceWithNewInterfaces() {
 	m.announcedPairingsMux.Lock()
 	for _, entry := range m.announcedPairings {
 		txtArray := m.convertPairingTXTToArray(entry.txtRecord)
-		newProviderID, err := m.mdnsProvider.AnnounceService(shipPairingZeroConfServiceType, entry.serviceName, m.port, txtArray)
+		newProviderID, err := provider.AnnounceService(shipPairingZeroConfServiceType, entry.serviceName, m.port, txtArray)
 		if err != nil {
 			m.announcedPairingsMux.Unlock()
 			logging.Log().Debug("mdns: pairing re-announcement failed:", err)
@@ -576,7 +590,7 @@ func (m *MdnsManager) reannounceWithNewInterfaces() {
 		oldProviderID := entry.providerID
 		entry.providerID = newProviderID // atomic swap under lock
 		if oldProviderID != "" {
-			_ = m.mdnsProvider.UnannounceService(oldProviderID)
+			_ = provider.UnannounceService(oldProviderID)
 		}
 	}
 	m.announcedPairingsMux.Unlock()
@@ -601,11 +615,7 @@ type mdnsProviderInterfaceUpdater interface {
 
 // updateProviderInterfaces updates the provider's interface list
 func (m *MdnsManager) updateProviderInterfaces(ifaces []net.Interface, ifaceIndexes []int32) {
-	if m.mdnsProvider == nil {
-		return
-	}
-
-	if updater, ok := m.mdnsProvider.(mdnsProviderInterfaceUpdater); ok {
+	if updater, ok := m.provider().(mdnsProviderInterfaceUpdater); ok {
 		updater.UpdateInterfaces(ifaces, ifaceIndexes)
 	}
 }
@@ -637,6 +647,20 @@ func (m *MdnsManager) stopInterfaceRefresh() {
 	}
 }
 
+func (m *MdnsManager) provider() api.MdnsProviderInterface {
+	m.muxProvider.RLock()
+	defer m.muxProvider.RUnlock()
+
+	return m.mdnsProvider
+}
+
+func (m *MdnsManager) setProvider(provider api.MdnsProviderInterface) {
+	m.muxProvider.Lock()
+	defer m.muxProvider.Unlock()
+
+	m.mdnsProvider = provider
+}
+
 // Shutdown all of mDNS.
 // Safe to call multiple times; only the first call after each Start() performs cleanup.
 func (m *MdnsManager) Shutdown() {
@@ -647,20 +671,25 @@ func (m *MdnsManager) Shutdown() {
 	m.stopInterfaceRefresh()
 
 	// Idempotency: if provider is already nil, nothing to shut down
-	if m.mdnsProvider == nil {
+	provider := m.provider()
+	if provider == nil {
 		return
 	}
 
 	logging.Log().Debug("mdns: shutting down mDNS manager")
 
-	// Safely unannounce the service
+	// Safely unannounce the service. Without the provider nothing announces it again, e.g. because
+	// a connection ends.
 	func() {
+		m.announceMux.Lock()
+		defer m.announceMux.Unlock()
+		defer m.setProvider(nil)
 		defer func() {
 			if r := recover(); r != nil {
 				logging.Log().Debug("mdns: panic during unannounce:", r)
 			}
 		}()
-		m.UnannounceMdnsEntry()
+		m.unannounceEntry()
 	}()
 
 	// Safely shutdown provider
@@ -670,9 +699,8 @@ func (m *MdnsManager) Shutdown() {
 				logging.Log().Debug("mdns: panic during provider shutdown:", r)
 			}
 		}()
-		m.mdnsProvider.Shutdown()
+		provider.Shutdown()
 	}()
-	m.mdnsProvider = nil
 
 	// Clear the report interface to prevent goroutines from accessing it after shutdown
 	m.setReportInterface(nil)
@@ -697,7 +725,16 @@ func (m *MdnsManager) Shutdown() {
 // A CEM service should always invoke this on startup
 // Any other service should only invoke this whenever it is not connected to a CEM service
 func (m *MdnsManager) AnnounceMdnsEntry() error {
-	if m.mdnsProvider == nil {
+	m.announceMux.Lock()
+	defer m.announceMux.Unlock()
+
+	return m.announceEntry()
+}
+
+// announceEntry has to be called with m.announceMux held
+func (m *MdnsManager) announceEntry() error {
+	provider := m.provider()
+	if provider == nil {
 		return fmt.Errorf("cannot announce mDNS entry: no provider available (selection: %d)", m.providerSelection)
 	}
 
@@ -747,7 +784,7 @@ func (m *MdnsManager) AnnounceMdnsEntry() error {
 
 	serviceName := m.serviceName
 
-	instanceID, err := m.mdnsProvider.AnnounceService(shipZeroConfServiceType, serviceName, m.port, txt)
+	instanceID, err := provider.AnnounceService(shipZeroConfServiceType, serviceName, m.port, txt)
 	if err != nil {
 		logging.Log().Debug("mdns: failure announcing service", err)
 		return err
@@ -761,16 +798,25 @@ func (m *MdnsManager) AnnounceMdnsEntry() error {
 
 // Stop the mDNS announcement on the network
 func (m *MdnsManager) UnannounceMdnsEntry() {
+	m.announceMux.Lock()
+	defer m.announceMux.Unlock()
+
+	m.unannounceEntry()
+}
+
+// unannounceEntry has to be called with m.announceMux held
+func (m *MdnsManager) unannounceEntry() {
 	if !m.isServiceAnnounced() {
 		return
 	}
 
-	if m.mdnsProvider == nil {
+	provider := m.provider()
+	if provider == nil {
 		return
 	}
 
 	logging.Log().Debug("mdns: stop announcement")
-	if err := m.mdnsProvider.UnannounceService(m.instanceID); err != nil {
+	if err := provider.UnannounceService(m.instanceID); err != nil {
 		logging.Log().Debug("mdns: stop announcement failed: %v", err.Error())
 		return
 	}
@@ -795,7 +841,11 @@ func (m *MdnsManager) setIsServiceAnnounce(value bool) {
 func (m *MdnsManager) SetAutoAccept(accept bool) {
 	m.autoaccept.Store(accept)
 
-	if !m.isServiceAnnounced() || m.mdnsProvider == nil {
+	m.announceMux.Lock()
+	defer m.announceMux.Unlock()
+
+	provider := m.provider()
+	if !m.isServiceAnnounced() || provider == nil {
 		return
 	}
 
@@ -803,15 +853,15 @@ func (m *MdnsManager) SetAutoAccept(accept bool) {
 	// before tearing down the old one. Mirrors reannounceWithNewInterfaces and
 	// avoids goodbye packets that disrupt remote devices (see dev PR #76).
 	oldInstanceID := m.instanceID
-	m.setIsServiceAnnounce(false) // bypass AnnounceMdnsEntry's already-announced early-return
+	m.setIsServiceAnnounce(false) // bypass announceEntry's already-announced early-return
 
-	if err := m.AnnounceMdnsEntry(); err != nil {
+	if err := m.announceEntry(); err != nil {
 		logging.Log().Debug("mdns: changing mdns entry failed", err)
 		return
 	}
 
 	if oldInstanceID != "" && oldInstanceID != m.instanceID {
-		_ = m.mdnsProvider.UnannounceService(oldInstanceID)
+		_ = provider.UnannounceService(oldInstanceID)
 	}
 }
 
@@ -823,7 +873,7 @@ func (m *MdnsManager) SetMdnsProvider(provider api.MdnsProviderInterface) {
 		return
 	}
 
-	m.mdnsProvider = provider
+	m.setProvider(provider)
 }
 
 // SetProviderFactory injects a custom provider factory for testing purposes
@@ -1322,7 +1372,7 @@ func (m *MdnsManager) initializeAvahiProvider(ifaceIndexes []int32, autoReconnec
 		return fmt.Errorf("avahi provider failed to start (interfaces: %d, autoReconnect: %v)", len(ifaceIndexes), autoReconnect)
 	}
 
-	m.mdnsProvider = provider
+	m.setProvider(provider)
 	return nil
 }
 
@@ -1343,7 +1393,7 @@ func (m *MdnsManager) initializeZeroconfProvider(ifaces []net.Interface, autoRec
 		return fmt.Errorf("zeroconf provider failed to start (interfaces: %d, autoReconnect: %v)", len(ifaces), autoReconnect)
 	}
 
-	m.mdnsProvider = provider
+	m.setProvider(provider)
 	return nil
 }
 
@@ -1356,7 +1406,7 @@ func (m *MdnsManager) initializeZeroconfProvider(ifaces []net.Interface, autoRec
 // across interface-change re-announcements — the manager transparently replaces the
 // underlying provider instance without invalidating caller-held IDs.
 func (m *MdnsManager) AnnouncePairingService(txtRecord *api.ShipPairingTXT) (string, error) {
-	provider := m.mdnsProvider
+	provider := m.provider()
 	if provider == nil {
 		logging.Log().Debug("mdns: AnnouncePairingService - no provider available")
 		return "", fmt.Errorf("cannot announce pairing service: no provider available")
@@ -1402,7 +1452,7 @@ func (m *MdnsManager) AnnouncePairingService(txtRecord *api.ShipPairingTXT) (str
 // logicalID is the value returned by AnnouncePairingService; it remains valid even after
 // interface-change re-announcements.
 func (m *MdnsManager) UnannouncePairingService(logicalID string) error {
-	provider := m.mdnsProvider
+	provider := m.provider()
 	if provider == nil {
 		return api.ErrPairingNotActive
 	}
@@ -1440,7 +1490,7 @@ func (m *MdnsManager) SearchPairingServices(callback func(*api.ShipPairingTXT) b
 	}
 
 	// Validate provider is available
-	if m.mdnsProvider == nil {
+	if m.provider() == nil {
 		return api.ErrMDNSSearchFailed
 	}
 

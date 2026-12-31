@@ -26,6 +26,7 @@ Branch `eebus2mqtt` = upstream tag `v0.7.0` plus:
 | (this branch) | fix(pairing): a request that cannot be accepted changes nothing |
 | (this branch) | fix(mdns): keep services with the same name apart, remove by name |
 | (this branch) | fix(hub): one connection attempt per SKI, over all services that announce it |
+| (this branch) | fix(mdns): announce nothing during and after the shutdown |
 
 `processShipMdnsEntry` updated the `*api.MdnsEntry` held in `m.entries`
 without `m.mux`, while `copyMdnsEntries` (via `RequestMdnsEntries`, e.g.
@@ -148,6 +149,11 @@ announce it. They take turns: the host name of each first, then the
 addresses. An attempt ends after a minute (chosen), and the next one goes on
 with the targets that were not tried. A target that does not answer is not
 dialled again without the path.
+
+The end of a connection announces the service again. Announcements and the
+shutdown of the mDNS manager exclude each other now, and nothing is announced
+once the shutdown has begun (`mdns/mdns_shutdown_race_test.go`, run with
+`-race`).
 
 Tags: `v0.7.0-sukramj.N`. The module path stays `github.com/enbility/ship-go`;
 consumers use a `replace` directive. License: MIT, unchanged (see LICENSE).
