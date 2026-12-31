@@ -79,6 +79,7 @@ var (
 	ErrAnnouncerAlreadyActive = errors.New("pairing announcer already active")
 	ErrOperationCancelled     = errors.New("pairing operation cancelled")
 	ErrDeviceAlreadyPaired    = errors.New("device is already paired/trusted")
+	ErrPairingDeferred        = errors.New("pairing request deferred until the replacement window ends")
 
 	// Validation errors (used by validation functions)
 	ErrInvalidHMACDigest     = errors.New("invalid HMAC digest")

@@ -433,6 +433,13 @@ func (h *Hub) ServiceFor(identity api.ServiceIdentity) *api.ServiceDetails {
 // All mutation happens under muxReg so concurrent lookups never observe a
 // split state.
 func (h *Hub) mergeOrAddService(candidate *api.ServiceDetails) (*api.ServiceDetails, error) {
+	return h.mergeOrReplaceService(candidate, nil)
+}
+
+// mergeOrReplaceService is mergeOrAddService for a candidate that takes the place of another
+// entry, if replaced is not nil. That entry is not part of the merge and is removed, unless there
+// is an error.
+func (h *Hub) mergeOrReplaceService(candidate, replaced *api.ServiceDetails) (*api.ServiceDetails, error) {
 	if candidate == nil {
 		return nil, fmt.Errorf("candidate is nil")
 	}
@@ -455,6 +462,9 @@ func (h *Hub) mergeOrAddService(candidate *api.ServiceDetails) (*api.ServiceDeta
 
 	var matches []match
 	for i, s := range h.remoteServices {
+		if replaced != nil && s == replaced {
+			continue
+		}
 		sSKI := s.SKI()
 		sFP := strings.ToUpper(s.Fingerprint())
 		sShip := s.ShipID()
@@ -495,6 +505,15 @@ func (h *Hub) mergeOrAddService(candidate *api.ServiceDetails) (*api.ServiceDeta
 		}
 		if mergedShip == "" {
 			mergedShip = mShip
+		}
+	}
+
+	if replacedIdx := slices.Index(h.remoteServices, replaced); replaced != nil && replacedIdx >= 0 {
+		h.remoteServices = slices.Delete(h.remoteServices, replacedIdx, replacedIdx+1)
+		for i := range matches {
+			if matches[i].idx > replacedIdx {
+				matches[i].idx--
+			}
 		}
 	}
 

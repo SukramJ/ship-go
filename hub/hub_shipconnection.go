@@ -72,6 +72,8 @@ func (h *Hub) HandleConnectionClosed(connection api.ShipConnectionInterface, han
 		shipID := remoteService.ShipID()
 		logging.Log().Trace("starting AddCu replacement timer", "shipID", shipID, "ski", remoteService.SKI(), "timeout", "15 minutes")
 		h.addCuReplacementTracker.StartTimer(shipID, h.handleAddCuReplacementTimeout)
+		// no request is evaluated in this window, the listener starts again when it ends
+		h.stopPairingListener()
 	}
 
 	h.checkAutoReannounce()

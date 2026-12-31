@@ -3,6 +3,7 @@ package pairing
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -10,6 +11,12 @@ import (
 	"github.com/enbility/ship-go/api"
 	"github.com/enbility/ship-go/logging"
 )
+
+// requestAcceptor is implemented by a hub that can refuse or defer a valid request. It is used in
+// place of OnPairingSuccess.
+type requestAcceptor interface {
+	AcceptPairingRequest(remoteShipID, remoteFingerprint string) error
+}
 
 // PairingListener implements devA (listener) functionality for SHIP Pairing Service
 type PairingListener struct {
@@ -269,12 +276,26 @@ func (l *PairingListener) handlePairingRequest(txtRecord *api.ShipPairingTXT) bo
 	// SHIP Pairing Service autonomous operation per specification section 4.2:
 	// "devA SHALL trust" after successful evaluation - no user interaction required
 
-	// Record successful pairing in ring buffer per SHIP spec section 11
-	l.history.RecordPairing(txtRecord.Alg, txtRecord.Digest)
-
 	// Establish trust automatically per SHIP spec (no conditions)
 	// The hub will store this as pending pairing trust until SKI is resolved via mDNS
-	l.hub.OnPairingSuccess(txtRecord.TrustId, txtRecord.TrustPar)
+	if acceptor, ok := l.hub.(requestAcceptor); ok {
+		err := acceptor.AcceptPairingRequest(txtRecord.TrustId, txtRecord.TrustPar)
+		if errors.Is(err, api.ErrPairingDeferred) {
+			// The hub stopped the listener, and starts it again when the request can be
+			// accepted. The request is not used up.
+			return false
+		}
+		if err != nil {
+			logging.Log().Tracef("pairing listener: request refused by the hub: %v", err)
+			l.notifyFailure(txtRecord.TrustId, txtRecord.TrustPar, err)
+			return true // Continue listening
+		}
+	} else {
+		l.hub.OnPairingSuccess(txtRecord.TrustId, txtRecord.TrustPar)
+	}
+
+	// Record successful pairing in ring buffer per SHIP spec section 11
+	l.history.RecordPairing(txtRecord.Alg, txtRecord.Digest)
 
 	// Stop listening after acceptance per SHIP spec section 4.3
 	l.mux.Lock()
