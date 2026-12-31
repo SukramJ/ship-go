@@ -1,0 +1,33 @@
+# Build and test for the fork branch. The upstream workflow (default.yml) runs
+# on dev, main and pull requests only.
+name: Fork
+
+on:
+  push:
+    branches: [eebus2mqtt]
+  pull_request:
+    branches: [eebus2mqtt]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+      - run: go build ./...
+      - run: go vet ./...
+      # One package at a time: some suites listen on fixed ports.
+      - run: go test -race -p 1 ./...
