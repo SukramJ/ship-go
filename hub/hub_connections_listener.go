@@ -32,6 +32,7 @@ func (l *peerListener) Accept() (net.Conn, error) {
 
 	peer := &peerConn{Conn: conn, onPeer: l.onPeer}
 	config := l.config.Clone()
+	// #nosec G123 // no session is resumed, the server disables session tickets
 	config.VerifyPeerCertificate = func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
 		if err := l.config.VerifyPeerCertificate(rawCerts, chains); err != nil {
 			return err

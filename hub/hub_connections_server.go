@@ -113,7 +113,7 @@ func (h *Hub) startWebsocketServer() error {
 		if err == nil {
 			err = server.Serve(&peerListener{Listener: listener, config: server.TLSConfig, onPeer: h.retireDialFor})
 		}
-		if err != nil && err != http.ErrServerClosed {
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logging.Log().Error("websocket server error:", err)
 			h.serverStartErr = err
 		}

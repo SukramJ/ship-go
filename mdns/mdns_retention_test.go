@@ -2,6 +2,7 @@ package mdns
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -83,7 +84,7 @@ type fakeBrowser struct {
 }
 
 func (*fakeBrowser) Register(string, string, string, int, []string, []net.Interface) (ZeroconfServerInterface, error) {
-	return nil, nil
+	return nil, errors.New("not used")
 }
 
 func (b *fakeBrowser) Browse(ctx context.Context, _, _ string, entries, removed chan<- *zeroconf.ServiceEntry, _ ...zeroconf.ClientOption) error {
