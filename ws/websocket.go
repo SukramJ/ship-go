@@ -111,7 +111,7 @@ func (w *WebsocketConnection) writeShipPump() {
 			// make up for it, because w.close() has marked the connection closed and its
 			// own loop then exits silently.
 			report := !w.isConnClosed()
-			w.close()
+			w.shutdown(false)
 			if report {
 				err := fmt.Errorf("panic while writing a message to %s: %v", w.remoteSki, r)
 				w.setConnClosedError(err)
@@ -174,8 +174,11 @@ func (w *WebsocketConnection) handlePing() {
 	_ = w.writeMessage(websocket.PingMessage, nil)
 }
 
+// closeWithError ends the connection after a write error. The socket is closed as well: the read
+// pump would otherwise stay on it for as long as the other side answers pings.
 func (w *WebsocketConnection) closeWithError(err error, reason string) {
 	logging.Log().Debug(w.remoteSki, reason, err)
+	w.shutdown(false)
 	w.setConnClosedError(err)
 	w.dataProcessing.ReportConnectionError(err)
 }
@@ -194,7 +197,7 @@ func (w *WebsocketConnection) readShipPump() {
 			// registered and the SKI is never dialled or accepted again.
 			// As with the read error path, stay quiet if the connection was closed anyway.
 			report := !w.isConnClosed()
-			w.close()
+			w.shutdown(false)
 			if report {
 				err := fmt.Errorf("panic while handling a message from %s: %v", w.remoteSki, r)
 				w.setConnClosedError(err)
@@ -218,7 +221,7 @@ func (w *WebsocketConnection) readShipPump() {
 
 		if err != nil {
 			logging.Log().Debug(w.remoteSki, "websocket read error: ", err)
-			w.close()
+			w.shutdown(false)
 			w.setConnClosedError(err)
 			w.dataProcessing.ReportConnectionError(err)
 			return
@@ -272,13 +275,15 @@ func (w *WebsocketConnection) checkWebsocketMessage(msgType int, data []byte) er
 	return nil
 }
 
-// close the current websocket connection
+// close the current websocket connection and wait for the pumps to end
 func (w *WebsocketConnection) close() {
-	w.shutdownOnce.Do(func() {
-		if w.isConnClosed() {
-			return
-		}
+	w.shutdown(true)
+}
 
+// shutdown closes the socket and ends both pumps. The pumps themselves call it without waiting,
+// as they would wait for their own end.
+func (w *WebsocketConnection) shutdown(wait bool) {
+	w.shutdownOnce.Do(func() {
 		w.setConnClosedError(nil)
 
 		// First close the websocket connection to unblock any pending reads
@@ -288,6 +293,10 @@ func (w *WebsocketConnection) close() {
 
 		// Then unblock the write pump too, in case it's not already stopping via CloseDataConnection
 		w.stopShipWrites(0, "")
+
+		if !wait {
+			return
+		}
 
 		// Wait for pumps to finish with a timeout
 		done := make(chan struct{})
@@ -372,6 +381,12 @@ func (w *WebsocketConnection) writeMessageWithoutErrorHandling(messageType int, 
 
 // shutdown the connection and all internals
 func (w *WebsocketConnection) CloseDataConnection(closeCode int, reason string) {
+	// nothing is written any more once the connection has ended
+	if w.isConnClosed() {
+		w.close()
+		return
+	}
+
 	// Callers queue a final message and close in the same breath - a protocol handshake abort, a
 	// CMI rejection - and close() discards whatever the write pump has not written yet. Stopping
 	// the write pump here, rather than letting close() do it, hands it the close frame to write
