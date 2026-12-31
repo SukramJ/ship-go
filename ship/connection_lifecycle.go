@@ -84,6 +84,11 @@ func (c *ShipConnection) ShipHandshakeState() (model.ShipMessageExchangeState, e
 	return c.smeState, c.smeError
 }
 
+func (c *ShipConnection) isSocketClosed() bool {
+	closed, _ := c.dataWriter.IsDataConnectionClosed()
+	return closed
+}
+
 // CloseConnection closes this ship connection
 func (c *ShipConnection) CloseConnection(safe bool, code int, reason string) {
 	c.shutdownOnce.Do(func() {
@@ -105,7 +110,8 @@ func (c *ShipConnection) CloseConnection(safe bool, code int, reason string) {
 
 		// SHIP 13.4.7 termination applies once connection data exchange is entered, which
 		// includes access methods identification (SHIP 13.4.6.2), and not to earlier states
-		if safe && isDataExchangeState(state) {
+		// Once the socket has ended there is no one left to announce it to
+		if safe && isDataExchangeState(state) && !c.isSocketClosed() {
 			// SHIP 13.4.7: Connection Termination Announce
 			closeMessage := model.ConnectionClose{
 				ConnectionClose: model.ConnectionCloseType{
@@ -115,7 +121,11 @@ func (c *ShipConnection) CloseConnection(safe bool, code int, reason string) {
 				},
 			}
 
-			_ = c.sendShipModel(model.MsgTypeEnd, closeMessage)
+			// Not by sendShipModel: it closes the connection when the socket has just ended,
+			// and would wait for this function
+			if msg, err := encodeShipMessage(model.MsgTypeEnd, closeMessage); err == nil {
+				_ = c.dataWriter.WriteMessageToWebsocketConnection(msg)
+			}
 
 			go func() {
 				// wait a bit to let it send

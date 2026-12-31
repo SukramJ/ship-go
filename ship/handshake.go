@@ -15,6 +15,9 @@ func (c *ShipConnection) handleShipMessage(timeout bool, message []byte) {
 		var closeMsg model.ConnectionClose
 		err := c.processShipJsonMessage(message, &closeMsg)
 		if err == nil && closeMsg.ConnectionClose.Phase != "" {
+			// what the timer waits for does not come any more
+			c.stopTimerSafe()
+
 			switch closeMsg.ConnectionClose.Phase {
 			case model.ConnectionClosePhaseTypeAnnounce:
 				// SHIP 13.4.7: Connection Termination Confirm
@@ -166,10 +169,13 @@ func (c *ShipConnection) handleState(timeout bool, message []byte) {
 		c.handshakeHello_Abort()
 
 	case model.SmeHelloStateAbortDone, model.SmeHelloStateRemoteAbortDone:
-		go func() {
-			<-time.After(tAbortDelay)
-			c.CloseConnection(false, 4452, "Node rejected by application")
-		}()
+		// once, whatever else the other side sends until then
+		c.abortOnce.Do(func() {
+			go func() {
+				<-time.After(tAbortDelay)
+				c.CloseConnection(false, 4452, "Node rejected by application")
+			}()
+		})
 
 	// smeProtocol
 

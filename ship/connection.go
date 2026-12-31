@@ -70,6 +70,10 @@ type ShipConnection struct {
 	startOnce    sync.Once
 	shutdownOnce sync.Once
 
+	// the close that follows an aborted hello phase, and the one after a failed SPINE write
+	abortOnce       sync.Once
+	writeFailedOnce sync.Once
+
 	// limits logging of dropped SPINE data to once per connection
 	droppedDataLogOnce sync.Once
 

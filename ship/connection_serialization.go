@@ -59,7 +59,7 @@ func (c *ShipConnection) sendSpineData(data []byte) error {
 	}
 
 	if isClosed, err := c.dataWriter.IsDataConnectionClosed(); isClosed {
-		c.CloseConnection(false, 0, "")
+		c.closeAfterFailedWrite()
 		return err
 	}
 
@@ -70,11 +70,19 @@ func (c *ShipConnection) sendSpineData(data []byte) error {
 	if err := c.dataWriter.WriteMessageToWebsocketConnection(shipMsg); err != nil {
 		logging.Log().Debug("error sending message: ", err)
 		// tear down so the SKI is freed for reconnect instead of a zombie writer
-		c.CloseConnection(false, 0, "")
+		c.closeAfterFailedWrite()
 		return err
 	}
 
 	return nil
+}
+
+// closeAfterFailedWrite closes the connection in the background. The SPINE layer may write while
+// it holds a lock that it also needs to handle the end of the connection.
+func (c *ShipConnection) closeAfterFailedWrite() {
+	c.writeFailedOnce.Do(func() {
+		go c.CloseConnection(false, 0, "")
+	})
 }
 
 // sendShipModel sends a json message for a provided model to the websocket connection
@@ -110,6 +118,11 @@ func (c *ShipConnection) shipMessage(typ byte, model interface{}) ([]byte, error
 		return nil, fmt.Errorf("%w from remote SKI %s: model is nil", api.ErrInvalidProtocolMessage, c.remoteSKI)
 	}
 
+	return encodeShipMessage(typ, model)
+}
+
+// encodeShipMessage encodes a SHIP model as a message with the SHIP header
+func encodeShipMessage(typ byte, model interface{}) ([]byte, error) {
 	msg, err := json.Marshal(model)
 	if err != nil {
 		return nil, err

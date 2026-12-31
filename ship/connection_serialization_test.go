@@ -3,6 +3,7 @@ package ship
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/enbility/ship-go/model"
 	"github.com/stretchr/testify/assert"
@@ -84,6 +85,13 @@ func (s *ConnectionSerializationSuite) TestSendSpineData_TransformationError() {
 	assert.Contains(s.T(), err.Error(), "invalid character")
 }
 
+// waitForClose waits for the close after a failed write. It runs in the background, so the
+// connection is not passed to a mock, which would read all of it.
+func (s *ConnectionSerializationSuite) waitForClose(provider *SafeConnectionTracker) {
+	s.Eventually(func() bool { return len(provider.GetConnectionClosedCalls()) == 1 }, time.Second, time.Millisecond)
+	s.False(provider.GetConnectionClosedCalls()[0].HandshakeCompleted)
+}
+
 func (s *ConnectionSerializationSuite) TestSendSpineData_ConnectionClosed() {
 	// Setup custom mocks without default WriteMessageToWebsocketConnection
 	s.setupCustomMocks()
@@ -96,9 +104,11 @@ func (s *ConnectionSerializationSuite) TestSendSpineData_ConnectionClosed() {
 	// Mock connection as closed - when isClosed is true, err can be nil
 	s.wsDataWriter.EXPECT().IsDataConnectionClosed().Return(true, nil).Once()
 	// Expect HandleConnectionClosed to be called when connection is closed
-	s.infoProvider.EXPECT().HandleConnectionClosed(s.sut, false).Return().Once()
+	provider := NewSafeConnectionTracker()
+	s.sut.infoProvider = provider
 
 	err := s.sut.sendSpineData(spineData)
+	s.waitForClose(provider)
 	// When connection is closed but no error from IsDataConnectionClosed, sendSpineData returns nil
 	assert.NoError(s.T(), err)
 
@@ -119,9 +129,11 @@ func (s *ConnectionSerializationSuite) TestSendSpineData_ConnectionClosedWithErr
 	closedErr := errors.New("connection closed")
 	s.wsDataWriter.EXPECT().IsDataConnectionClosed().Return(true, closedErr).Once()
 	// Expect HandleConnectionClosed to be called when connection is closed
-	s.infoProvider.EXPECT().HandleConnectionClosed(s.sut, false).Return().Once()
+	provider := NewSafeConnectionTracker()
+	s.sut.infoProvider = provider
 
 	err := s.sut.sendSpineData(spineData)
+	s.waitForClose(provider)
 	assert.Error(s.T(), err)
 	assert.Equal(s.T(), closedErr, err)
 
@@ -145,9 +157,11 @@ func (s *ConnectionSerializationSuite) TestSendSpineData_WriteError() {
 	expectedErr := errors.New("write failed")
 	s.wsDataWriter.EXPECT().WriteMessageToWebsocketConnection(mock.Anything).Return(expectedErr).Once()
 	// a failed write must tear down the connection so the SKI is freed for reconnect
-	s.infoProvider.EXPECT().HandleConnectionClosed(s.sut, false).Return().Once()
+	provider := NewSafeConnectionTracker()
+	s.sut.infoProvider = provider
 
 	err := s.sut.sendSpineData(spineData)
+	s.waitForClose(provider)
 	assert.Error(s.T(), err)
 	assert.Equal(s.T(), expectedErr, err)
 }
