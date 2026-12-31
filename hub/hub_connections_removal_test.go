@@ -107,7 +107,7 @@ func TestUnregisterDuringDial_NoFurtherAddressIsTried(t *testing.T) {
 
 	done := make(chan bool, 1)
 	go func() {
-		done <- dut.tryConnectionViaAddresses(service, &api.MdnsEntry{
+		done <- dut.initateConnection(service, &api.MdnsEntry{
 			Ski: box.ski, Port: port, Path: "/ship/",
 			Addresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("127.0.0.1"), net.ParseIP("127.0.0.1")},
 		})

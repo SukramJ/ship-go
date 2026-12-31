@@ -8,14 +8,15 @@ import (
 	"github.com/enbility/ship-go/logging"
 )
 
-// coordinateConnectionInitations coordinates connection initiation attempts to a remote service
-func (h *Hub) coordinateConnectionInitations(ski string, entry *api.MdnsEntry) {
+// coordinateConnectionInitations coordinates connection initiation attempts to a remote service.
+// The entries are all announcements that have its SKI.
+func (h *Hub) coordinateConnectionInitations(ski string, entries ...*api.MdnsEntry) {
 	// Resolve the service before taking any per-SKI state. UnregisterRemoteService removes
 	// the entry concurrently with mDNS processing, and leaving here with
 	// connectionAttemptRunning set would block this SKI until the process restarts: the flag
 	// is only cleared by the delay timer's callback or by cancelling that timer, and on this
 	// path no timer is ever created.
-	service := h.serviceForAnnouncement(ski, entry)
+	service := h.serviceForAnnouncements(ski, entries)
 	if service == nil {
 		return
 	}
@@ -30,14 +31,14 @@ func (h *Hub) coordinateConnectionInitations(ski string, entry *api.MdnsEntry) {
 
 	// The timer can be cancelled if needed
 	h.startConnectionDelayTimer(ski, duration, func() {
-		h.prepareConnectionInitation(ski, counter, entry)
+		h.prepareConnectionInitation(ski, counter, entries...)
 	})
 }
 
 // prepareConnectionInitation is invoked by coordinateConnectionInitations either with a delay or directly
 // when initiating a pairing process
-func (h *Hub) prepareConnectionInitation(ski string, counter int, entry *api.MdnsEntry) {
-	again := h.runConnectionAttempt(ski, counter, entry)
+func (h *Hub) prepareConnectionInitation(ski string, counter int, entries ...*api.MdnsEntry) {
+	again := h.runConnectionAttempt(ski, counter, entries)
 
 	// Reports are ignored while an attempt is running. So it has to end before the entries are
 	// requested, otherwise the report can come too early and no further attempt follows.
@@ -50,14 +51,14 @@ func (h *Hub) prepareConnectionInitation(ski string, counter int, entry *api.Mdn
 
 // runConnectionAttempt tries to connect to the service. Returns true if a further attempt is
 // needed: it failed, it is obsolete, or the connection has already ended.
-func (h *Hub) runConnectionAttempt(ski string, counter int, entry *api.MdnsEntry) bool {
+func (h *Hub) runConnectionAttempt(ski string, counter int, entries []*api.MdnsEntry) bool {
 	// check if the current counter is still the same, otherwise this counter is irrelevant
 	currentCounter, exists := h.getCurrentConnectionAttemptCounter(ski)
 	obsolete := !exists || currentCounter != counter
 
 	// connection attempt is not relevant if the device is no longer paired
 	// or it is not queued for pairing
-	service := h.serviceForAnnouncement(ski, entry)
+	service := h.serviceForAnnouncements(ski, entries)
 	if service == nil || !service.Trusted() {
 		return false
 	}
@@ -72,7 +73,7 @@ func (h *Hub) runConnectionAttempt(ski string, counter int, entry *api.MdnsEntry
 	}
 
 	// now initiate the connection
-	if !h.initateConnection(service, entry) {
+	if !h.initateConnection(service, entries...) {
 		return true
 	}
 
@@ -109,6 +110,27 @@ func (h *Hub) removeConnectionAttemptCounter(ski string) {
 	defer h.muxConAttempt.Unlock()
 
 	delete(h.connectionAttemptCounter, ski)
+	delete(h.connectionAttemptTarget, ski)
+}
+
+// nextConnectionTarget returns the number of the target to try next, and counts on
+func (h *Hub) nextConnectionTarget(ski string) int {
+	h.muxConAttempt.Lock()
+	defer h.muxConAttempt.Unlock()
+
+	if h.connectionAttemptTarget == nil {
+		h.connectionAttemptTarget = make(map[string]int)
+	}
+	next := h.connectionAttemptTarget[ski]
+	h.connectionAttemptTarget[ski] = next + 1
+	return next
+}
+
+func (h *Hub) resetConnectionTarget(ski string) {
+	h.muxConAttempt.Lock()
+	defer h.muxConAttempt.Unlock()
+
+	delete(h.connectionAttemptTarget, ski)
 }
 
 // getCurrentConnectionAttemptCounter gets the current attempt counter

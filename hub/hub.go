@@ -44,6 +44,9 @@ type Hub struct {
 
 	// which attempt is it to initate an connection to the remote SKI
 	connectionAttemptCounter map[string]int
+
+	// which target the next dial of a connection attempt uses, see initateConnection
+	connectionAttemptTarget  map[string]int
 	connectionAttemptRunning map[string]bool
 
 	// SKIs with an outgoing dial in flight but not yet registered. The state holds

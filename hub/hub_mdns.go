@@ -1,13 +1,16 @@
 package hub
 
 import (
+	"cmp"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/enbility/ship-go/api"
 	"github.com/enbility/ship-go/cert"
 	"github.com/enbility/ship-go/logging"
+	"github.com/enbility/ship-go/util"
 )
 
 var _ api.MdnsReportInterface = (*Hub)(nil)
@@ -19,42 +22,18 @@ func (h *Hub) ReportMdnsEntries(entries map[string]*api.MdnsEntry, newEntries bo
 
 	var mdnsEntries []*api.MdnsEntry
 
+	// Anyone can announce any SKI, in any spelling. There is one connection attempt per SKI, it
+	// tries all services that announce it.
+	entriesBySKI := make(map[string][]*api.MdnsEntry)
 	for _, entry := range entries {
 		mdnsEntries = append(mdnsEntries, entry)
 
-		if !cert.IsSkiFormatValid(entry.Ski) {
-			continue
-		}
+		ski := util.NormalizeSKI(entry.Ski)
+		entriesBySKI[ski] = append(entriesBySKI[ski], entry)
+	}
 
-		// check if this ski is already connected
-		if h.isSkiConnected(entry.Ski) {
-			continue
-		}
-
-		// Check if the remote service is paired or queued for connection
-		service := h.ServiceForIdentifier(entry.Ski, "")
-		if service != nil {
-			if !h.IsRemoteServiceForSKIPaired(entry.Ski) && service.Trusted() {
-				continue
-			}
-		} else {
-			service = h.serviceForAnnouncement(entry.Ski, entry)
-			if service == nil {
-				continue
-			}
-		}
-
-		service.SetAutoAccept(entry.Register)
-
-		// patch the addresses list if an IPv4 address was provided
-		if service.IPv4() != "" {
-			if ip := net.ParseIP(service.IPv4()); ip != nil {
-				entry.Addresses = []net.IP{ip}
-			}
-		}
-
-		copyEntry := *entry
-		h.coordinateConnectionInitations(copyEntry.Ski, &copyEntry)
+	for ski, sameSKI := range entriesBySKI {
+		h.connectToAnnounced(ski, sameSKI)
 	}
 
 	sort.Slice(mdnsEntries, func(i, j int) bool {
@@ -90,6 +69,64 @@ func (h *Hub) ReportMdnsEntries(entries map[string]*api.MdnsEntry, newEntries bo
 	}
 
 	h.hubReader.VisibleRemoteMdnsServicesUpdated(remoteServices)
+}
+
+// connectToAnnounced starts a connection attempt to the service with this SKI, if it is trusted
+// and not connected. The entries are all announcements that have the SKI.
+func (h *Hub) connectToAnnounced(ski string, entries []*api.MdnsEntry) {
+	if !cert.IsSkiFormatValid(ski) {
+		return
+	}
+
+	// check if this ski is already connected
+	if h.isSkiConnected(ski) {
+		return
+	}
+
+	// Check if the remote service is paired or queued for connection
+	service := h.ServiceForIdentifier(ski, "")
+	if service != nil {
+		if !h.IsRemoteServiceForSKIPaired(ski) && service.Trusted() {
+			return
+		}
+	} else {
+		service = h.serviceForAnnouncements(ski, entries)
+		if service == nil {
+			return
+		}
+	}
+
+	service.SetAutoAccept(slices.ContainsFunc(entries, func(entry *api.MdnsEntry) bool { return entry.Register }))
+
+	// patch the addresses list if an IPv4 address was provided
+	if service.IPv4() != "" {
+		if ip := net.ParseIP(service.IPv4()); ip != nil {
+			for _, entry := range entries {
+				entry.Addresses = []net.IP{ip}
+			}
+		}
+	}
+
+	// The order has to be the same in every report, see nextConnectionTarget
+	copies := make([]*api.MdnsEntry, 0, len(entries))
+	for _, entry := range entries {
+		copyEntry := *entry
+		copies = append(copies, &copyEntry)
+	}
+	slices.SortFunc(copies, func(a, b *api.MdnsEntry) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Host, b.Host), cmp.Compare(a.Port, b.Port))
+	})
+	h.coordinateConnectionInitations(ski, copies...)
+}
+
+// serviceForAnnouncements is serviceForAnnouncement for all entries with this SKI
+func (h *Hub) serviceForAnnouncements(ski string, entries []*api.MdnsEntry) *api.ServiceDetails {
+	for _, entry := range entries {
+		if service := h.serviceForAnnouncement(ski, entry); service != nil {
+			return service
+		}
+	}
+	return nil
 }
 
 // serviceForAnnouncement returns the service an mDNS entry belongs to: the one with the announced
@@ -131,16 +168,19 @@ func (h *Hub) cleanupRemovedMdnsEntries(currentEntries map[string]*api.MdnsEntry
 	// Create a set of current SKIs for efficient lookup
 	currentSKIs := make(map[string]bool)
 	for _, entry := range currentEntries {
-		currentSKIs[entry.Ski] = true
+		currentSKIs[util.NormalizeSKI(entry.Ski)] = true
 	}
 
 	// Check each previous entry to see if it's still present
 	for _, prevEntry := range previousEntries {
-		if !currentSKIs[prevEntry.Ski] {
+		ski := util.NormalizeSKI(prevEntry.Ski)
+		if !currentSKIs[ski] {
 			// SKI is no longer in mDNS - cancel connection attempts immediately
-			logging.Log().Debugf("hub: cleaning up connection attempts for SKI %s (no longer in mDNS)", prevEntry.Ski)
-			h.cancelConnectionDelayTimer(prevEntry.Ski)
-			h.removeConnectionAttemptCounter(prevEntry.Ski)
+			logging.Log().Debugf("hub: cleaning up connection attempts for SKI %s (no longer in mDNS)", ski)
+			for _, key := range []string{ski, prevEntry.Ski} {
+				h.cancelConnectionDelayTimer(key)
+				h.removeConnectionAttemptCounter(key)
+			}
 		}
 	}
 }

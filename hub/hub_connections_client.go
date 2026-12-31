@@ -198,6 +198,12 @@ func (h *Hub) establishWebSocketConnection(host, port, path string, state *dialS
 		return nil, err
 	}
 
+	// Nothing answered, so the path does not matter.
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return nil, err
+	}
+
 	// Try without path if the first attempt failed
 	address = fmt.Sprintf("wss://%s", hostPort)
 	conn, resp, err = dialer.Dial(address, nil)
@@ -351,64 +357,81 @@ func (h *Hub) shouldAttemptConnection(remoteService *api.ServiceDetails) bool {
 	return service.Trusted()
 }
 
-// tryConnectionViaHost attempts connection using hostname
-// This is a focused function that handles hostname-based connection attempts
-func (h *Hub) tryConnectionViaHost(remoteService *api.ServiceDetails, entry *api.MdnsEntry) bool {
-	if len(entry.Host) == 0 {
-		return false
+// connectionAttemptTimeLimit limits one connection attempt over all targets of a service. Anyone can
+// announce the SKI of a service, with many addresses that do not answer. The next attempt goes on
+// with the targets that were not tried. The value is chosen: a target that does not answer takes
+// 5 seconds, so every target of a usual installation is tried in one attempt.
+var connectionAttemptTimeLimit = time.Minute
+
+// connectionTarget is one address a service may be reached at
+type connectionTarget struct{ host, port, path string }
+
+// connectionTargets returns where the announced services may be reached: for each its host name
+// first, then its addresses, IPv4 before IPv6. The services take turns, so that one with many
+// addresses does not delay the others.
+func (h *Hub) connectionTargets(entries []*api.MdnsEntry) []connectionTarget {
+	hosts := make([][]string, len(entries))
+	most := 0
+	for i, entry := range entries {
+		if entry.Host != "" {
+			hosts[i] = append(hosts[i], entry.Host)
+		}
+		for _, address := range h.sortIPAddresses(slices.Clone(entry.Addresses)) {
+			hosts[i] = append(hosts[i], address.String())
+		}
+		most = max(most, len(hosts[i]))
 	}
 
-	logging.Log().Debugf("trying to connect to %s at %s", remoteService.SKI(), entry.Host)
-	if err := h.connectAnnouncedService(remoteService, entry.Ski, entry.Host, strconv.Itoa(entry.Port), entry.Path); err != nil {
-		logConnectionError(err, fmt.Sprintf("connection to %s at %s failed:", remoteService.SKI(), entry.Host))
-		return false
-	}
-	return true
-}
-
-// tryConnectionViaAddresses attempts connection using IP addresses
-// This is a focused function that handles IP-based connection attempts
-func (h *Hub) tryConnectionViaAddresses(remoteService *api.ServiceDetails, entry *api.MdnsEntry) bool {
-	// try IPv4 addresses before IPv6 addresses
-	entry.Addresses = h.sortIPAddresses(entry.Addresses)
-
-	// try connecting via the provided IP addresses
-	for _, address := range entry.Addresses {
-		logging.Log().Debugf("trying to connect to %s at %s", remoteService.SKI(), address)
-		addressValue := address.String()
-		if err := h.connectAnnouncedService(remoteService, entry.Ski, addressValue, strconv.Itoa(entry.Port), entry.Path); err != nil {
-			logConnectionError(err, fmt.Sprintf("connection to %s at %s failed:", remoteService.SKI(), addressValue))
-			// the service may have been removed meanwhile
-			if !h.shouldAttemptConnection(remoteService) {
-				return false
+	var targets []connectionTarget
+	for n := range most {
+		for i, entry := range entries {
+			if n >= len(hosts[i]) {
+				continue
 			}
-		} else {
-			return true
+			target := connectionTarget{hosts[i][n], strconv.Itoa(entry.Port), entry.Path}
+			if !slices.Contains(targets, target) {
+				targets = append(targets, target)
+			}
 		}
 	}
-	return false
+	return targets
 }
 
-// initateConnection attempts to establish a connection to a remote service
+// initateConnection attempts to establish a connection to a remote service. The entries are all
+// announcements that have its SKI.
 // returns true if successful
-func (h *Hub) initateConnection(remoteService *api.ServiceDetails, entry *api.MdnsEntry) bool {
-	// Check if connection attempt should be made
-	if !h.shouldAttemptConnection(remoteService) {
+func (h *Hub) initateConnection(remoteService *api.ServiceDetails, entries ...*api.MdnsEntry) bool {
+	if len(entries) == 0 {
 		return false
 	}
+	ski := util.NormalizeSKI(entries[0].Ski)
+	targets := h.connectionTargets(entries)
+	start := time.Now()
 
-	// Try connection via hostname first
-	if h.tryConnectionViaHost(remoteService, entry) {
-		return true
-	}
+	for i := range targets {
+		if i > 0 && time.Since(start) >= connectionAttemptTimeLimit {
+			logging.Log().Debugf("connection attempt to %s takes too long, %d of %d targets tried", ski, i, len(targets))
+			return false
+		}
 
-	// Try connection via IP addresses, unless the service was removed meanwhile
-	if h.shouldAttemptConnection(remoteService) && h.tryConnectionViaAddresses(remoteService, entry) {
-		return true
+		// the service may have been removed meanwhile
+		if !h.shouldAttemptConnection(remoteService) {
+			return false
+		}
+
+		target := targets[h.nextConnectionTarget(ski)%len(targets)]
+		logging.Log().Debugf("trying to connect to %s at %s", remoteService.SKI(), target.host)
+		err := h.connectAnnouncedService(remoteService, ski, target.host, target.port, target.path)
+		if err == nil {
+			return true
+		}
+		logConnectionError(err, fmt.Sprintf("connection to %s at %s failed:", remoteService.SKI(), target.host))
 	}
 
 	// no connection could be established via any of the provided addresses
-	// because no service was reachable at any of the addresses
+	// because no service was reachable at any of the addresses.
+	// The next attempt starts with the first one again.
+	h.resetConnectionTarget(ski)
 	return false
 }
 
