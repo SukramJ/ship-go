@@ -80,10 +80,9 @@ func (h *Hub) doubleConnectionAction(remoteSKI string) doubleConnectionAction {
 }
 
 // supersedeForIncoming retires an in-flight outgoing dial to the same SKI because an
-// incoming connection has taken over. Called from the TLS handshake of the incoming
-// connection (SHIP 12.2.2: "The SHIP node with the greater SKI SHOULD check for double
-// connections directly during the TLS handshake"), so that the older connection is gone
-// before the new handshake completes.
+// incoming connection has taken over, see retireDialFor. Under TLS 1.2 this happens during
+// the TLS handshake of the incoming connection, so that the older connection is gone before
+// the new handshake completes.
 //
 // A registered connection is not touched here: it is displaced atomically when the new
 // connection registers, which keeps the registry from ever passing through an empty
@@ -109,7 +108,7 @@ const supersedeGracePeriod = 2 * time.Second
 // awaitSupersedingConnection waits for the incoming connection that retired an outgoing
 // dial to establish itself.
 //
-// Retiring the dial is decided during the TLS handshake, before the incoming connection
+// Retiring the dial is decided at the end of the TLS handshake, before the incoming connection
 // has proven it can get any further: it can still fail the subprotocol or certificate
 // checks in ServeHTTP, lose an identifier conflict, or simply be dropped by the peer.
 // Reporting the dial as a success in that case would leave the SKI with no connection and
