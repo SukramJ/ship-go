@@ -491,7 +491,7 @@ func (s *MdnsKeyingStrategySuite) Test_EdgeCase_ServicesWithoutSKI() {
 
 func (s *MdnsKeyingStrategySuite) Test_EdgeCase_ServiceNameConflicts() {
 	// Test handling of services with same service name but different SKIs
-	// The implementation uses serviceName as key, so last update wins
+	// Each SKI has its own entry
 	err := s.sut.Start(api.PairingModeBoth, s.mdnsSearch)
 	assert.Nil(s.T(), err)
 
@@ -511,7 +511,7 @@ func (s *MdnsKeyingStrategySuite) Test_EdgeCase_ServiceNameConflicts() {
 	assert.Equal(s.T(), "ski1", entry.Ski)
 	assert.Equal(s.T(), "Brand1", entry.Brand)
 
-	// Second service with different SKI but same service name (should overwrite)
+	// Second service with different SKI but same service name
 	service2Elements := s.createValidShipMdnsEntry(
 		conflictingServiceName, "ski2", "id2", "Brand2", "Model2", "Serial2", 4730,
 		[]net.IP{net.ParseIP("192.168.1.101")})
@@ -519,19 +519,16 @@ func (s *MdnsKeyingStrategySuite) Test_EdgeCase_ServiceNameConflicts() {
 	s.sut.processShipMdnsEntry(service2Elements, conflictingServiceName, "host2",
 		[]net.IP{net.ParseIP("192.168.1.101")}, 4730, false)
 
-	// Note: The current implementation treats this as an update to existing service
-	// The service metadata gets updated but the original SKI is preserved
-	// This test verifies the serviceName-keyed storage behavior
-	entry, exists = s.sut.mdnsEntry(conflictingServiceName)
-	assert.True(s.T(), exists)
-	// The SKI remains the same from the original service (implementation behavior)
-	assert.Equal(s.T(), "ski1", entry.Ski)
-	// But other metadata is updated
-	assert.Equal(s.T(), "Brand2", entry.Brand)
-
-	// Internal storage should have only one entry
+	// Internal storage has both, each with its own metadata
 	internalEntries := s.sut.copyMdnsEntries()
-	assert.Equal(s.T(), 1, len(internalEntries))
+	assert.Equal(s.T(), 2, len(internalEntries))
+	brands := map[string]string{}
+	for _, entry := range internalEntries {
+		assert.Equal(s.T(), conflictingServiceName, entry.Name)
+		assert.Equal(s.T(), 1, len(entry.Addresses))
+		brands[entry.Ski] = entry.Brand
+	}
+	assert.Equal(s.T(), map[string]string{"ski1": "Brand1", "ski2": "Brand2"}, brands)
 }
 
 func (s *MdnsKeyingStrategySuite) Test_EdgeCase_ConcurrentUpdates() {

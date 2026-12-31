@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,10 +108,16 @@ type MdnsManager struct {
 	announcedPairingsMux sync.RWMutex
 	instanceCounter      int // monotonic counter for stable logical ID and service name generation
 
-	// the currently available mDNS entries with the serviceName as the key in the map
+	// the currently available mDNS entries with the serviceName as the key in the map, see entryKey
 	entries map[string]*api.MdnsEntry
+	// the keys of entries, the oldest first
+	entryOrder []string
+	// services that found no place in entries, the oldest first
+	waitingEntries []*api.MdnsEntry
 	// the currently available mDNS entries with the serviceName as the key in the map
 	pairingEntries map[string]*api.ShipPairingTXT
+	// the keys of pairingEntries, the oldest first
+	pairingOrder []string
 
 	// the registered callback, only connectionsHub is using this
 	report api.MdnsReportInterface
@@ -674,6 +681,7 @@ func (m *MdnsManager) Shutdown() {
 	m.mux.Lock()
 	m.entries = make(map[string]*api.MdnsEntry)
 	m.pairingEntries = make(map[string]*api.ShipPairingTXT)
+	m.entryOrder, m.waitingEntries, m.pairingOrder = nil, nil, nil
 	// Clear pairing callback to prevent contamination between runs
 	m.pairingCallback = nil
 	m.mux.Unlock()
@@ -881,26 +889,47 @@ func (m *MdnsManager) copyMdnsEntries() map[string]*api.MdnsEntry {
 	return mdnsEntries
 }
 
+// mdnsEntry returns the entry with this name. If several SKIs are announced under it, that is the
+// one that was announced first.
 func (m *MdnsManager) mdnsEntry(serviceName string) (*api.MdnsEntry, bool) {
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
-	entry, ok := m.entries[serviceName]
-	return entry, ok
+	for _, key := range m.entryOrder {
+		if entry := m.entries[key]; entry != nil && entry.Name == serviceName {
+			return entry, true
+		}
+	}
+	return nil, false
 }
 
 func (m *MdnsManager) setMdnsEntry(serviceName string, entry *api.MdnsEntry) {
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
-	m.entries[serviceName] = entry
+	entry.Name = serviceName
+	m.insertEntry(entry)
 }
 
-func (m *MdnsManager) removeMdnsEntry(serviceName string) {
+// removeMdnsEntry removes every entry with this name. Returns false if none was visible.
+func (m *MdnsManager) removeMdnsEntry(serviceName string) bool {
 	m.mux.Lock()
-	defer m.mux.Unlock()
+	m.waitingEntries = slices.DeleteFunc(m.waitingEntries, func(entry *api.MdnsEntry) bool {
+		return entry.Name == serviceName
+	})
+	removed := false
+	for _, key := range slices.Clone(m.entryOrder) {
+		if entry := m.entries[key]; entry != nil && entry.Name == serviceName {
+			m.deleteEntry(key)
+			removed = true
+		}
+	}
+	m.mux.Unlock()
 
-	delete(m.entries, serviceName)
+	if removed {
+		m.admitWaitingEntries()
+	}
+	return removed
 }
 
 /* MdnsPairingEntry helper */
@@ -917,20 +946,36 @@ func (m *MdnsManager) setPairingMdnsEntry(serviceName string, entry *api.ShipPai
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
-	// a request beyond the limit is still evaluated, but not kept for a later evaluation
-	if _, known := m.pairingEntries[serviceName]; !known && len(m.pairingEntries) >= maxMdnsEntries {
-		logging.Log().Debug("mdns: too many pairing requests, not keeping", serviceName)
+	m.deletePairingEntry(serviceName)
+	m.pairingEntries[serviceName] = entry
+	m.pairingOrder = append(m.pairingOrder, serviceName)
+
+	if len(m.pairingEntries) <= maxMdnsEntries {
 		return
 	}
 
-	m.pairingEntries[serviceName] = entry
+	// Every request is evaluated when it arrives. This list is for the next start of the listener,
+	// so the latest requests for this device matter most.
+	oldest := slices.IndexFunc(m.pairingOrder, func(name string) bool {
+		kept := m.pairingEntries[name]
+		return kept != nil && kept.ForId != m.identifier
+	})
+	dropped := m.pairingOrder[max(oldest, 0)]
+	logging.Log().Debug("mdns: too many pairing requests, not keeping", dropped)
+	m.deletePairingEntry(dropped)
+}
+
+// deletePairingEntry has to be called with m.mux held
+func (m *MdnsManager) deletePairingEntry(serviceName string) {
+	delete(m.pairingEntries, serviceName)
+	m.pairingOrder = slices.DeleteFunc(m.pairingOrder, func(name string) bool { return name == serviceName })
 }
 
 func (m *MdnsManager) removePairingMdnsEntry(serviceName string) {
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
-	delete(m.pairingEntries, serviceName)
+	m.deletePairingEntry(serviceName)
 }
 
 // RegisterPairingCallback registers a callback for pairing service discoveries
@@ -1118,6 +1163,16 @@ func isUpperHexOfLength(v string, n int) bool {
 
 // processShipMdnsEntry processes a standard _ship._tcp mDNS entry (original processMdnsEntry logic)
 func (m *MdnsManager) processShipMdnsEntry(elements map[string]string, serviceName, host string, addresses []net.IP, port int, remove bool) {
+	// As for a pairing service, a removal has only the service instance name for sure. There will
+	// be a remove for each address with avahi, but we'll delete it right away.
+	if remove {
+		if m.removeMdnsEntry(serviceName) {
+			logging.Log().Debug("mdns: remove - name:", serviceName)
+			m.reportMdnsEntries(true)
+		}
+		return
+	}
+
 	// check for mandatory text elements
 	mapItems := []string{"txtvers", "id", "path", "ski", "register"}
 	for _, item := range mapItems {
@@ -1139,7 +1194,7 @@ func (m *MdnsManager) processShipMdnsEntry(elements map[string]string, serviceNa
 	ski := elements["ski"]
 
 	// ignore own service
-	if ski == m.ski {
+	if util.NormalizeSKI(ski) == util.NormalizeSKI(m.ski) {
 		return
 	}
 
@@ -1193,113 +1248,32 @@ func (m *MdnsManager) processShipMdnsEntry(elements map[string]string, serviceNa
 		}
 	}
 
-	updated := false
+	result := m.storeMdnsEntry(&api.MdnsEntry{
+		Name:       serviceName,
+		Ski:        ski,
+		Identifier: identifier,
+		Path:       path,
+		Register:   register == trueValue,
+		Brand:      brand,
+		Type:       deviceType,
+		Model:      model,
+		Serial:     serial,
+		Categories: categories,
+		Host:       host,
+		Port:       port,
+		Addresses:  addresses,
+	})
 
-	entry, exists := m.mdnsEntry(serviceName)
-
-	if remove && exists {
-		updated = true
-		// remove
-		// there will be a remove for each address with avahi, but we'll delete it right away
-		m.removeMdnsEntry(serviceName)
-
-		logging.Log().Debug("mdns: remove - ski:", ski, "name:", serviceName, "brand:", brand, "model:", model, "typ:", deviceType, "serial:", serial, "categories:", categoriesStr, "identifier:", identifier, "register:", register, "host:", host, "port:", port, "addresses:", addresses)
-	} else if exists {
-		// Update existing entry with new metadata and merge addresses.
-		//
-		// mdnsEntry returns the pointer held in m.entries, which
-		// copyMdnsEntries reads under m.mux; work on a copy and store it
-		// with setMdnsEntry (copy-on-write) instead of mutating the shared
-		// entry without the lock.
-		cp := *entry
-		cp.Categories = append([]api.DeviceCategoryType(nil), entry.Categories...)
-		cp.Addresses = append([]net.IP(nil), entry.Addresses...)
-		entry = &cp
-
-		// Update all metadata fields (they may have changed)
-		if entry.Brand != brand || entry.Type != deviceType || entry.Model != model ||
-			entry.Serial != serial || entry.Identifier != identifier ||
-			entry.Path != path || entry.Register != (register == trueValue) ||
-			entry.Host != host || entry.Port != port ||
-			len(entry.Categories) != len(categories) {
-			updated = true
-		}
-
-		// Check if categories changed
-		if !updated && len(entry.Categories) == len(categories) {
-			for i, cat := range entry.Categories {
-				if i >= len(categories) || cat != categories[i] {
-					updated = true
-					break
-				}
-			}
-		}
-
-		// Update metadata
-		entry.Identifier = identifier
-		entry.Path = path
-		entry.Register = register == trueValue
-		entry.Brand = brand
-		entry.Type = deviceType
-		entry.Model = model
-		entry.Serial = serial
-		entry.Categories = categories
-		entry.Host = host
-		entry.Port = port
-
-		// Merge addresses (avahi sends an item for each network address)
-		for _, address := range addresses {
-			// only add if it is not added yet
-			isNewElement := true
-
-			for _, item := range entry.Addresses {
-				if item.String() == address.String() {
-					isNewElement = false
-					break
-				}
-			}
-
-			if isNewElement {
-				entry.Addresses = append(entry.Addresses, address)
-				updated = true
-			}
-		}
-
-		if updated {
-			entry.Addresses = newestAddresses(entry.Addresses)
-			m.setMdnsEntry(serviceName, entry)
-
-			logging.Log().Debug("mdns: update - ski:", ski, "name:", serviceName, "brand:", brand, "model:", model, "typ:", deviceType, "serial:", serial, "categories:", categoriesStr, "identifier:", identifier, "register:", register, "host:", host, "port:", port, "addresses:", addresses)
-		}
-	} else if !exists && !remove {
-		updated = true
-		// new
-		newEntry := &api.MdnsEntry{
-			Name:       serviceName,
-			Ski:        ski,
-			Identifier: identifier,
-			Path:       path,
-			Register:   register == "true",
-			Brand:      brand,
-			Type:       deviceType,
-			Model:      model,
-			Serial:     serial,
-			Categories: categories,
-			Host:       host,
-			Port:       port,
-			Addresses:  addresses,
-		}
-		if !m.addMdnsEntry(serviceName, newEntry) {
-			logging.Log().Debug("mdns: too many services, ignoring", serviceName)
-			return
-		}
-
-		logging.Log().Debug("mdns: new - ski:", ski, "name:", serviceName, "brand:", brand, "model:", model, "typ:", deviceType, "serial:", serial, "categories:", categoriesStr, "identifier:", identifier, "register:", register, "host:", host, "port:", port, "addresses:", addresses)
-	}
-
-	if m.reportInterface() == nil || !updated {
+	switch result {
+	case entryUnchanged:
+		return
+	case entryWaiting:
+		logging.Log().Debug("mdns: too many services, waiting for a place:", serviceName)
 		return
 	}
+
+	logging.Log().Debugf("mdns: %s - ski: %s name: %s brand: %s model: %s typ: %s serial: %s categories: %s identifier: %s register: %s host: %s port: %d addresses: %v",
+		result, ski, serviceName, brand, model, deviceType, serial, categoriesStr, identifier, register, host, port, addresses)
 
 	m.reportMdnsEntries(true)
 }

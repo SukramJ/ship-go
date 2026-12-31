@@ -66,6 +66,23 @@ type zeroconfPacketConn struct {
 	zeroconfapi.PacketConn
 }
 
+// maxMdnsPayload is the largest mDNS message in one packet. RFC 6762 section 17: "a Multicast DNS
+// packet, including IP and UDP headers, MUST NOT exceed 9000 bytes". The headers of IPv4 (20 bytes)
+// and UDP (8 bytes) are subtracted. The longer header of IPv6 is not considered.
+const maxMdnsPayload = 9000 - 20 - 8
+
+// ReadFrom skips packets that are too large. Zeroconf keeps what it unpacks from a packet, which
+// can be much more than the packet itself.
+func (c zeroconfPacketConn) ReadFrom(b []byte) (int, int, net.Addr, error) {
+	for {
+		n, ifIndex, src, err := c.PacketConn.ReadFrom(b)
+		if err != nil || n <= maxMdnsPayload {
+			return n, ifIndex, src, err
+		}
+		logging.Log().Debug("mdns: ignoring a packet that is too large", n, src)
+	}
+}
+
 func (c zeroconfPacketConn) JoinGroup(iface *net.Interface, group net.Addr) error {
 	err := c.PacketConn.JoinGroup(iface, group)
 	// Linux can retain a socket's multicast membership when an interface
@@ -302,22 +319,12 @@ func (z *ZeroconfProvider) chanListener(pairingMode api.PairingMode, cb api.Mdns
 		case <-myCtx.Done():
 			return
 		case service := <-zcRemoved:
-			// Zeroconf has issues with merging mDNS data and sometimes reports incomplete records
-			if service == nil || len(service.Text) == 0 {
+			if service == nil {
 				continue
 			}
 
-			elements, uniqueKeys := parseTxt(service.Text)
-
-			if !uniqueKeys {
-				logging.Log().Errorf("duplicate keys in txt record: %v", service.Text)
-				continue
-			}
-
-			if !validateTxtversOrder(service.Text) {
-				logging.Log().Errorf("invalid order - must lead with txtvers: %v", service.Text)
-				continue
-			}
+			// The name identifies the service, the text may be incomplete
+			elements, _ := parseTxt(service.Text)
 
 			addresses := service.AddrIPv4
 			cb(elements, service.Instance, service.HostName, service.Service, addresses, service.Port, true)
